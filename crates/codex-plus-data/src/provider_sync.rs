@@ -3754,6 +3754,34 @@ const SIDEBAR_CATALOG_TABLES: [&str; 3] = [
     "local_thread_catalog_scan_entries",
 ];
 
+const SIDEBAR_THREAD_MAPS: &[&str] = &[
+    "thread-project-assignments",
+    "thread-project-membership-host-ids",
+    "thread-projectless-output-directories",
+    "thread-workspace-root-hints",
+    "thread-writable-roots",
+];
+
+fn sidebar_thread_map_keys(root: &Map<String, Value>) -> impl Iterator<Item = String> + '_ {
+    SIDEBAR_THREAD_MAPS.iter().flat_map(|key| {
+        let scoped = root
+            .get(codex_plus_core::codex_app_state::RENDERER_CONTENT_OWNER_KEY)
+            .and_then(Value::as_str)
+            .map(|owner| format!("electron-owner-value:{key}:{owner}"));
+        std::iter::once((*key).to_string()).chain(scoped)
+    })
+}
+
+fn sidebar_thread_key_matches(root: &Map<String, Value>, key: &str, thread_id: &str) -> bool {
+    thread_key_matches(key, thread_id)
+        && (key != thread_id
+            || root
+                .get("thread-project-membership-host-ids")
+                .and_then(|hosts| hosts.get(thread_id))
+                .and_then(Value::as_str)
+                .is_none_or(|host| host == "local"))
+}
+
 fn snapshot_thread_from_global_state(codex_home: &Path, thread_id: &str) -> anyhow::Result<Value> {
     let path = codex_home.join(".codex-global-state.json");
     if !path.exists() {
@@ -3767,7 +3795,11 @@ fn snapshot_thread_from_global_state(codex_home: &Path, thread_id: &str) -> anyh
     if let Some(ids) = root.get("projectless-thread-ids").and_then(Value::as_array) {
         let values = ids
             .iter()
-            .filter(|value| thread_value_matches(value, thread_id))
+            .filter(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|key| sidebar_thread_key_matches(root, key, thread_id))
+            })
             .cloned()
             .collect::<Vec<_>>();
         if !values.is_empty() {
@@ -3775,19 +3807,15 @@ fn snapshot_thread_from_global_state(codex_home: &Path, thread_id: &str) -> anyh
         }
     }
     let mut maps = Map::new();
-    for key in [
-        "thread-projectless-output-directories",
-        "thread-workspace-root-hints",
-        "thread-writable-roots",
-    ] {
-        if let Some(map) = root.get(key).and_then(Value::as_object) {
+    for key in sidebar_thread_map_keys(root) {
+        if let Some(map) = root.get(&key).and_then(Value::as_object) {
             let entries = map
                 .iter()
-                .filter(|(key, _)| thread_key_matches(key, thread_id))
+                .filter(|(key, _)| sidebar_thread_key_matches(root, key, thread_id))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<Map<_, _>>();
             if !entries.is_empty() {
-                maps.insert(key.to_string(), Value::Object(entries));
+                maps.insert(key, Value::Object(entries));
             }
         }
     }
@@ -4017,12 +4045,6 @@ fn sidebar_catalog_db_paths(codex_home: &Path) -> anyhow::Result<HashSet<PathBuf
     )
 }
 
-fn thread_value_matches(value: &Value, thread_id: &str) -> bool {
-    value
-        .as_str()
-        .is_some_and(|value| value == thread_id || value == format!("local:{thread_id}"))
-}
-
 fn thread_key_matches(key: &str, thread_id: &str) -> bool {
     key == thread_id || key == format!("local:{thread_id}")
 }
@@ -4147,22 +4169,24 @@ fn remove_thread_from_global_state(codex_home: &Path, thread_id: &str) -> anyhow
         return Ok(0);
     };
     let mut removed = 0usize;
+    let local_key = format!("local:{thread_id}");
+    let candidates = [thread_id, local_key.as_str()]
+        .into_iter()
+        .filter(|key| sidebar_thread_key_matches(root, key, thread_id))
+        .collect::<Vec<_>>();
     if let Some(ids) = root
         .get_mut("projectless-thread-ids")
         .and_then(Value::as_array_mut)
     {
         let before = ids.len();
-        ids.retain(|value| !thread_value_matches(value, thread_id));
+        ids.retain(|value| value.as_str().is_none_or(|id| !candidates.contains(&id)));
         removed += before.saturating_sub(ids.len());
     }
-    for key in [
-        "thread-projectless-output-directories",
-        "thread-workspace-root-hints",
-        "thread-writable-roots",
-    ] {
-        if let Some(map) = root.get_mut(key).and_then(Value::as_object_mut) {
-            for candidate in [thread_id, &format!("local:{thread_id}")] {
-                if map.remove(candidate).is_some() {
+    let map_keys = sidebar_thread_map_keys(root).collect::<Vec<_>>();
+    for key in map_keys {
+        if let Some(map) = root.get_mut(&key).and_then(Value::as_object_mut) {
+            for candidate in &candidates {
+                if map.remove(*candidate).is_some() {
                     removed += 1;
                 }
             }
@@ -6628,13 +6652,18 @@ fn load_projectless_thread_ids(path: &Path) -> anyhow::Result<HashSet<String>> {
 
 fn normalized_global_state(state: &Map<String, Value>) -> Map<String, Value> {
     let mut next = Map::new();
+    if state.contains_key(codex_plus_core::codex_app_state::RENDERER_CONTENT_OWNER_KEY) {
+        return next;
+    }
     if let Some(value) = state.get("electron-saved-workspace-roots") {
         next.insert(
             "electron-saved-workspace-roots".to_string(),
             json!(dedupe_paths(path_array(value))),
         );
     }
-    if let Some(value) = state.get("project-order") {
+    if !state.contains_key("local-projects")
+        && let Some(value) = state.get("project-order")
+    {
         next.insert(
             "project-order".to_string(),
             json!(dedupe_paths(path_array(value))),

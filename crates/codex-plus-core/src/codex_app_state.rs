@@ -21,6 +21,7 @@ const MODERN_PROJECT_MAP_KEYS: &[&str] = &[
 ];
 const MODERN_PROJECT_ID_MAP_KEY: &str = "app-server-project-id-by-legacy-project-id-by-host";
 const ACCOUNT_RENDERER_STATE_KEY: &str = "electron-account-renderer-state-v1";
+pub const RENDERER_CONTENT_OWNER_KEY: &str = "electron-renderer-content-owner";
 /// 非官方登录时被挪走的账号隔离容器（见 [`reconcile_account_scope`]）。
 const DETACHED_ACCOUNT_STATE_FILE: &str =
     "backups_state/account-scope/detached-renderer-state.json";
@@ -103,6 +104,9 @@ pub fn capture_app_state_snapshot(home: &Path) -> anyhow::Result<Option<PathBuf>
     let Some(state) = load_global_state(home)? else {
         return Ok(None);
     };
+    if state.contains_key(RENDERER_CONTENT_OWNER_KEY) {
+        return Ok(None);
+    }
     let account_scoped = state.contains_key(ACCOUNT_RENDERER_STATE_KEY);
     if account_scoped && account_renderer_state(&state).is_none() {
         anyhow::bail!("unrecognized account renderer state; refusing to capture");
@@ -111,6 +115,7 @@ pub fn capture_app_state_snapshot(home: &Path) -> anyhow::Result<Option<PathBuf>
     let mut snapshot = safe_snapshot_from_state(&state);
     if modern
         && !account_scoped
+        && !state.contains_key("local-projects")
         && let Some(previous) = load_snapshot(home, true)?
         && !previous.contains_key(ACCOUNT_RENDERER_STATE_KEY)
         && let Some(current) = snapshot.get_mut("state").and_then(Value::as_object_mut)
@@ -178,7 +183,10 @@ pub fn capture_app_state_snapshot_nonfatal(home: &Path, source: &str) {
 }
 
 pub fn sync_app_state_after_provider_switch(home: &Path) -> anyhow::Result<AppStateSyncResult> {
-    let Some(mut state) = load_global_state(home)? else {
+    // 新版宿主用自己的作用域和项目数据库，快照既看不全也不能替它写回。
+    let Some(mut state) =
+        load_global_state(home)?.filter(|state| !state.contains_key(RENDERER_CONTENT_OWNER_KEY))
+    else {
         return Ok(AppStateSyncResult {
             changed: false,
             changed_keys: Vec::new(),
@@ -220,6 +228,10 @@ pub fn sync_app_state_after_provider_switch(home: &Path) -> anyhow::Result<AppSt
     }
 
     let backup_path = create_backup(home, &original)?;
+    anyhow::ensure!(
+        load_global_state(home)?.as_ref() == original.as_object(),
+        "Codex global state changed while restoring its snapshot"
+    );
     let text = serde_json::to_string_pretty(&next)?;
     let state_path = state_path(home);
     crate::settings::atomic_write(&state_path, text.as_bytes())?;
@@ -382,6 +394,10 @@ pub fn reconcile_account_scope(
     let Some(mut state) = load_global_state(home)? else {
         return Ok(AccountScopeOutcome::Unchanged);
     };
+    // 新版宿主自己维护作用域，旧旁路不能覆盖它。
+    if state.contains_key(RENDERER_CONTENT_OWNER_KEY) {
+        return Ok(AccountScopeOutcome::Unchanged);
+    }
     let detached = load_detached_account_state(home)?;
     if keep_projects {
         if !state.contains_key(ACCOUNT_RENDERER_STATE_KEY) {
@@ -922,6 +938,10 @@ fn merge_safe_snapshot(
         || snapshot.contains_key(ACCOUNT_RENDERER_STATE_KEY)
     {
         merge_account_scoped_snapshot(target, snapshot, changed);
+        return;
+    }
+    // 已保存的项目表（包括空表）代表宿主当前状态；旧快照无法区分删除和缺失。
+    if modern && target.contains_key("local-projects") {
         return;
     }
     if modern {

@@ -236,7 +236,7 @@ fn app_state_sync_normalizes_current_state_and_writes_backup_before_change() {
 }
 
 #[test]
-fn modern_project_snapshot_restores_projects_without_importing_legacy_paths() {
+fn modern_project_snapshot_keeps_current_projects_without_importing_older_entries() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let state_path = home.join(".codex-global-state.json");
@@ -277,13 +277,15 @@ fn modern_project_snapshot_restores_projects_without_importing_legacy_paths() {
     let modern_snapshot = capture_app_state_snapshot(home).unwrap().unwrap();
     assert_ne!(modern_snapshot, legacy_snapshot);
 
+    let third_project = "44444444-4444-4444-4444-444444444444";
     std::fs::write(
         &state_path,
         json!({
             "local-projects": {
-                first_project: {"id": first_project, "name": "Renamed", "rootPaths": ["C:/new/first"]}
+                first_project: {"id": first_project, "name": "Renamed", "rootPaths": ["C:/new/first"]},
+                third_project: {"id": third_project, "name": "Added", "rootPaths": ["C:/new/third"]}
             },
-            "project-order": [first_project],
+            "project-order": [third_project, first_project],
             "app-server-project-id-by-legacy-project-id-by-host": {
                 "local:C:/home": {first_project: "db-first-new"}
             },
@@ -296,26 +298,24 @@ fn modern_project_snapshot_restores_projects_without_importing_legacy_paths() {
     let result = sync_app_state_after_provider_switch(home).unwrap();
     let state: Value =
         serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
-    assert!(result.changed);
+    assert!(!result.changed);
     assert_eq!(state["local-projects"][first_project]["name"], "Renamed");
-    assert_eq!(state["local-projects"][second_project]["name"], "Second");
+    assert_eq!(state["local-projects"][third_project]["name"], "Added");
+    assert!(state["local-projects"].get(second_project).is_none());
     assert_eq!(
         state["project-order"],
-        json!([first_project, second_project])
+        json!([third_project, first_project])
     );
-    assert_eq!(
-        state["thread-project-assignments"][first_thread]["projectId"],
-        second_project
-    );
-    assert_eq!(state["selected-project"]["projectId"], second_project);
+    assert!(state.get("thread-project-assignments").is_none());
+    assert!(state.get("selected-project").is_none());
     assert_eq!(
         state["app-server-project-id-by-legacy-project-id-by-host"]["local:C:/home"][first_project],
         "db-first-new"
     );
-    assert_eq!(
+    assert!(
         state["app-server-project-id-by-legacy-project-id-by-host"]["local:C:/home"]
-            [second_project],
-        "db-second"
+            .get(second_project)
+            .is_none()
     );
     assert!(state.get("electron-saved-workspace-roots").is_none());
     assert_eq!(
@@ -326,7 +326,7 @@ fn modern_project_snapshot_restores_projects_without_importing_legacy_paths() {
 }
 
 #[test]
-fn modern_capture_keeps_previous_projects_when_current_state_is_incomplete() {
+fn modern_capture_keeps_current_projects_when_other_fields_are_missing() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let state_path = home.join(".codex-global-state.json");
@@ -356,26 +356,54 @@ fn modern_capture_keeps_previous_projects_when_current_state_is_incomplete() {
 
     let snapshot: Value =
         serde_json::from_str(&std::fs::read_to_string(snapshot_path).unwrap()).unwrap();
-    assert_eq!(
-        snapshot["state"]["local-projects"]["second"]["name"],
-        "Second"
-    );
+    assert!(snapshot["state"]["local-projects"].get("second").is_none());
     assert_eq!(
         snapshot["state"]["local-projects"]["first"]["name"],
         "Renamed"
     );
-    assert_eq!(
-        snapshot["state"]["project-order"],
-        json!(["first", "second"])
+    assert_eq!(snapshot["state"]["project-order"], json!(["first"]));
+    assert!(
+        snapshot["state"]
+            .get("thread-project-assignments")
+            .is_none()
     );
-    assert_eq!(
-        snapshot["state"]["thread-project-assignments"]["thread"]["projectId"],
-        "second"
+    assert!(
+        snapshot["state"]["app-server-project-id-by-legacy-project-id-by-host"]["local:C:/home"]
+            .get("second")
+            .is_none()
     );
+}
+
+#[test]
+fn app_state_sync_leaves_native_owner_state_to_the_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = home.join(".codex-global-state.json");
+    std::fs::write(
+        &path,
+        json!({"local-projects": {"removed": {}}, "project-order": ["removed"]}).to_string(),
+    )
+    .unwrap();
+    let snapshot = capture_app_state_snapshot(home).unwrap().unwrap();
+    let old_snapshot = std::fs::read(&snapshot).unwrap();
+    let current = json!({
+        "electron-renderer-content-owner": "signed-out",
+        "local-projects": {"added": {}},
+        "project-order": ["added"],
+        "electron-owner-value:app-server-pending-project-deletions-by-host:signed-out": {
+            "local": {"removed": {"projectId": "server-project", "deleteAfterMs": 100}}
+        }
+    })
+    .to_string();
+    std::fs::write(&path, &current).unwrap();
+    assert!(capture_app_state_snapshot(home).unwrap().is_none());
+    assert!(!sync_app_state_after_provider_switch(home).unwrap().changed);
     assert_eq!(
-        snapshot["state"]["app-server-project-id-by-legacy-project-id-by-host"]["local:C:/home"]["second"],
-        "db-second"
+        reconcile_account_scope(home, true).unwrap(),
+        AccountScopeOutcome::Unchanged
     );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), current);
+    assert_eq!(std::fs::read(snapshot).unwrap(), old_snapshot);
 }
 
 #[test]

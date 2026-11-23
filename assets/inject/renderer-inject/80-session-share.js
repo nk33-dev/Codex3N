@@ -22,7 +22,13 @@
     return document.querySelector('[data-app-action-sidebar-section-heading="Projects"]');
   }
 
-  async function refreshRecentConversationsForHost() {
+  async function refreshRecentConversationsForHost(client) {
+    try {
+      if (typeof client?.refreshRecentConversations === "function") {
+        await client.refreshRecentConversations({ afterCurrent: true, mode: "expanded" });
+        return true;
+      }
+    } catch {}
     try {
       const signals = await loadOptionalCodexAppModule("app-server-manager-signals-");
       const sendRequest = Object.values(signals || {}).find((candidate) => {
@@ -392,8 +398,8 @@
     return best;
   }
 
-  function removeDeletedRow(row, button, ref, requestContext) {
-    // 删除响应期间，React 可能复用或替换 sidebar 行；不能删除其新身份的 DOM。
+  function navigateAfterSessionDeletion(row, button, ref, requestContext) {
+    // 删除响应期间，React 可能复用或替换侧栏行；不能离开新会话。
     if (!row.isConnected || !sameDeletedSessionRef(sessionRefFromRow(row), ref)) return null;
     releaseDeleteFocus(row, button);
     const activeRefs = sessionRows().map((candidate) => ({ row: candidate, ref: sessionRefFromRow(candidate) }))
@@ -433,8 +439,6 @@
         });
       }
     }
-    // 原生导航也可能同步重建行，移除前再确认一次，保护被复用的节点。
-    if (row.isConnected && sameDeletedSessionRef(sessionRefFromRow(row), ref)) row.remove();
     return shouldLeave && !navigated ? "会话已删除，请点击新聊天继续" : null;
   }
 
@@ -494,6 +498,8 @@
       }
       releaseDeleteFocus(row, button);
       const requestContext = { wasCurrent: isCurrentSessionRow(row, ref), locationHref: window.location.href };
+      // 原生刷新客户端从当前会话行取得，删除完成后这一行可能已经卸载。
+      const refreshClient = ref.host_id === "local" ? discoverNativeHostClient(ref).catch(() => null) : null;
       const result = ref.host_id === "local" ? await postJson("/delete", ref) : await deleteRemoteSession(ref);
       if (result.status === "server_deleted" || result.status === "local_deleted") {
         if (result.session_id && result.session_id !== ref.session_id) {
@@ -508,12 +514,12 @@
           const rawThreadId = row.isConnected && sameDeletedSessionRef(sessionRefFromRow(row), ref)
             ? row.getAttribute("data-app-action-sidebar-thread-id") || ""
             : "";
-          navigationNotice = removeDeletedRow(row, button, ref, requestContext);
+          navigationNotice = navigateAfterSessionDeletion(row, button, ref, requestContext);
           // 后端已确认删除 ref.session_id：即便行在请求期间被 React 换掉、读不到原始 id，
           // 也按规范 uuid 记下，侧栏重建出的同一会话照样隐藏（#2671）。
           hiddenRowIds = hideDeletedSessionRows(rawThreadId, ref.session_id);
-          const refreshed = await refreshRecentConversationsForHost();
-          // 新版 Codex 已没有重读列表的请求，缓存里仍留着这条会话，只能靠上面的隐藏兜底。
+          // 行由宿主 React 卸载；直接 remove 会破坏侧栏后续的项目和会话更新。
+          const refreshed = await refreshRecentConversationsForHost(await refreshClient);
           if (!refreshed) sendCodexPlusDiagnostic("delete_session_list_refresh_unavailable", {});
         }
         showToast(navigationNotice || result.message || "删除成功", {

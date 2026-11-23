@@ -3154,7 +3154,7 @@ fn injection_script_activates_session_delete_once_per_click() {
 fn injection_script_refreshes_sidebar_after_session_undo() {
     let script = assets::injection_script(57321);
     let refresh = script
-        .split_once("async function refreshRecentConversationsForHost()")
+        .split_once("async function refreshRecentConversationsForHost(")
         .expect("recent conversation refresh helper should exist")
         .1
         .split_once("function showToast")

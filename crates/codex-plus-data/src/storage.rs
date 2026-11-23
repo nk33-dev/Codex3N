@@ -2099,14 +2099,12 @@ fn allowed_backup_file_paths(tables: &Map<String, Value>) -> HashSet<String> {
         .flatten()
         .filter_map(|row| row.get("rollout_path").and_then(Value::as_str))
         .filter(|path| !path.trim().is_empty())
+        .flat_map(rollout_file_variants)
         .flat_map(|path| {
             // issue #162：__files 条目的 path 可能是互转后的可读写视角，
             // 撤销校验需要同时放行原始写法与互转写法
-            let mut views = vec![path.to_string()];
-            if let Some(alternative) = wsl_path_alternative(path) {
-                views.push(alternative);
-            }
-            views
+            let alternative = wsl_path_alternative(&path);
+            std::iter::once(path).chain(alternative)
         })
         .collect()
 }
@@ -2223,32 +2221,38 @@ fn rollout_file_sources(thread_rows: Option<&Vec<Value>>) -> (Vec<BackupFileSour
         else {
             continue;
         };
-        for view in std::iter::once(path.to_string()).chain(wsl_path_alternative(path)) {
-            match File::open(&view) {
-                Ok(file) => match file.metadata() {
+        for source in rollout_file_variants(path) {
+            for view in std::iter::once(source.clone()).chain(wsl_path_alternative(&source)) {
+                match File::open(&view).and_then(|file| file.metadata()) {
                     Ok(metadata) if metadata.is_file() => {
                         sources.push(BackupFileSource {
                             path: PathBuf::from(view),
-                            original_path: path.to_string(),
+                            original_path: source,
                         });
                         break;
                     }
                     Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(_) => {
-                        unreadable.push(path.to_string());
+                        unreadable.push(source);
                         break;
                     }
-                },
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    unreadable.push(path.to_string());
-                    break;
                 }
             }
         }
         // 与旧行为一致：两个视角均不存在可跳过；已存在但不可读必须中止删除。
     }
     (sources, unreadable)
+}
+
+fn rollout_file_variants(path: &str) -> impl Iterator<Item = String> {
+    // Codex 压缩旧会话后，数据库仍可能指向原来的 .jsonl。
+    let compressed = path.ends_with(".jsonl").then(|| {
+        crate::session_health::compressed_rollout_path(Path::new(path))
+            .to_string_lossy()
+            .into_owned()
+    });
+    std::iter::once(path.to_string()).chain(compressed)
 }
 
 /// `/mnt/<盘符>/...` 与 `<盘符>:/...` 两种路径视角互转（issue #162）。

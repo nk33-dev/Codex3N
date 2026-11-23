@@ -158,7 +158,7 @@ fn backup_session_id(path: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
-fn compressed_rollout_path(rollout: &Path) -> PathBuf {
+pub(crate) fn compressed_rollout_path(rollout: &Path) -> PathBuf {
     let mut path = rollout.as_os_str().to_owned();
     path.push(".zst");
     PathBuf::from(path)

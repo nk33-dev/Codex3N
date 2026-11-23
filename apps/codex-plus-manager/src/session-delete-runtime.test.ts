@@ -140,6 +140,7 @@ function deleteFixture() {
     confirmDelete: (title: string) => { confirmations.push(title); return Promise.resolve(true); },
     postJson: (_path: string, ref: any) => { requests.push(ref); return request.promise; },
     deleteRemoteSession: (ref: any) => { requests.push(ref); return request.promise; },
+    discoverNativeHostClient: async () => null,
     showToast: (text: string) => { toasts.push(text); },
     sendCodexPlusDiagnostic: (event: string, details: any) => { diagnostics.push({ event, details }); },
     setTimeout: (_fn: Function, delay: number) => { timers.push(delay); return 1; },
@@ -348,10 +349,15 @@ test("delete button document delegation reaches the uncreated native action", as
 });
 
 test("local current deletion uses native navigation and refresh without a page reload", async () => {
-  const f = deleteFixture(); await f.begin(); await f.finish();
+  const f = deleteFixture();
+  f.context.discoverNativeHostClient = async () => ({
+    refreshRecentConversations: (options: any) => f.refreshes.push(JSON.stringify(options)),
+  });
+  await f.begin(); await f.finish();
   assert.equal(f.native.clicks, 1);
-  assert.equal(f.rows[0].removed, true);
-  assert.equal(f.refreshes.length, 1);
+  assert.equal(f.rows[0].removed, false, "React owns the sidebar row");
+  assert.equal(f.rows[0].getAttribute("data-codex-plus-deleted-session-row"), "true");
+  assert.deepEqual(f.refreshes, ['{"afterCurrent":true,"mode":"expanded"}']);
   assert.equal(f.timers.length, 0);
   assert.equal(f.reloads(), 0);
 });
@@ -381,7 +387,7 @@ test("remote or mismatched deletions never add hide rules", async () => {
 test("async deletion cannot navigate away from a conversation selected in the meantime", async () => {
   const f = deleteFixture(); await f.begin(); f.activate(otherUuid); await f.finish();
   assert.equal(f.native.clicks, 0);
-  assert.equal(f.rows[0].removed, true);
+  assert.equal(f.rows[0].getAttribute("data-codex-plus-deleted-session-row"), "true");
   assert.equal(f.rows[1].removed, false);
   assert.equal(f.timers.length, 0);
 });
@@ -431,7 +437,7 @@ test("a mismatched deletion result does not mutate the requested conversation vi
 test("non-current deletion refreshes the list without changing the selected thread", async () => {
   const f = deleteFixture(); await f.begin(f.rows[1]); await f.finish();
   assert.equal(f.native.clicks, 0);
-  assert.equal(f.rows[1].removed, true);
+  assert.equal(f.rows[1].getAttribute("data-codex-plus-deleted-session-row"), "true");
   assert.equal(f.rows[0].removed, false);
   assert.equal(f.refreshes.length, 1);
   assert.equal(f.timers.length, 0);
@@ -609,7 +615,7 @@ test("quick delete skips confirmation only for local sessions (#48)", async () =
   assert.equal(local.requests.length, 1);
   assert.equal(local.requests[0].host_id, "local");
   await local.finish();
-  assert.equal(local.rows[0].removed, true);
+  assert.equal(local.rows[0].getAttribute("data-codex-plus-deleted-session-row"), "true");
   // 远端 / SSH 会话无法撤销，开关打开也必须确认。
   const remote = deleteFixture(); remote.settings.sessionDeleteSkipConfirm = true;
   remote.rows[0].setAttribute("data-app-action-sidebar-thread-host-id", "ssh:fixture");

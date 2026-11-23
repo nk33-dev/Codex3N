@@ -20,7 +20,7 @@
 ## 升级后项目与会话关联
 
 - 新版 Codex 的侧栏项目存于 `~/.codex/.codex-global-state.json` 的 `local-projects`、`project-order`、`thread-project-assignments` 和宿主项目 ID 映射；数据库 `state_5.sqlite` 的 `projects`、`project_roots`、`threads.project_id` 存另一份关联。项目消失时先检查两处，不要清空用户目录。
-- `codex_app_state.rs` 分别保存旧工作区路径快照与新版项目快照，恢复时不把旧路径当新版项目 ID；新版快照保留此前的项目、ID 映射和会话关联，切换供应商后合并到当前状态，当前项目同 ID 的字段优先。
+- `codex_app_state.rs` 分别保存旧工作区路径快照与新版项目快照。当前 `local-projects` 表存在时以它为准（包括空表），旧快照只用于项目表缺失时的恢复。带 `electron-renderer-content-owner` 的新版宿主自行管理项目及账号作用域，供应商切换和旧账号旁路不再回写该状态。
 - 存在 `electron-account-renderer-state-v1` 时按其 owner 保存活动和 inactive 账号的公开项目字段，只为当前仍存在的同账号补缺键，显式空值和当前顺序保留。账号快照不进入旧版跨项目合并，未知结构拒绝写回；不读取认证文件推算身份。临时副本回归覆盖切换账号、无归属旧快照和降级到无账号结构。
 - `keepProjectsWithoutAccount` 默认关闭，由上游 `codex_app_state::reconcile_account_scope` 在启动前处理：非官方登录时保留本地项目，官方登录恢复账号隔离容器。原容器存于 `backups_state/account-scope/detached-renderer-state.json`，恢复时不覆盖客户端新建的账号容器；未知结构拒绝写入。它与原同账号快照补缺共同保留，不等同跨账号合并全部历史。
 - 若已升级且当前侧栏只剩少量项目，先运行 `python scripts/restore_codex_projects.py` 只读预览。确认项目数据库仍在、完全退出 Codex 桌面版和管理器后，在独立终端运行 `python scripts/restore_codex_projects.py --apply`。脚本先备份原全局状态与一致性 SQLite 副本到 `~/.codex/backups_state/project-recovery/`，再恢复可明确匹配的项目和会话；显式无项目、已归档、路径不匹配或有歧义的会话不自动归类。重新启动 Codex 后核对侧栏和会话数。
@@ -42,10 +42,11 @@ Codex 内“检查并隐藏失效会话 / 显示已隐藏会话”只影响显�
 创建失败的临时会话通过原生 pending 行的关闭回调清理，不进入本地数据库删除接口。确认前后核对 client ID、主机及 pending 对象，变化时停止；原生回调负责草稿和迟到创建结果。验证见 `session-delete-runtime.test.ts`。
 
 - 单删和批删共用备份删除链路。删除涉及 SQLite、rollout、会话索引和新版侧栏目录；计数减少不等于完整成功，部分失败仍须报告。
+- 侧栏垃圾桶删除本机会话后调用宿主会话列表刷新；刷新期间隐藏已删项，侧栏行的卸载由宿主负责。侧栏缓存清理及撤销覆盖本机会话的项目归属和活动 owner 的路径引用。
 - `provider_sync.rs` 的侧栏清理在 `CODEX_HOME/tmp/provider-sync-tombstones.json` 记录删除墓碑，目录修复和 canonical 会话重建均跳过这些 ID；撤销删除时清除对应墓碑。最多保留最近 4096 个 ID，读取失败会退回原修复行为，可能重新出现旧会话。墓碑写入失败记录诊断，删除备份仍由原链路保存。
 - Tauri 返回顶层 `status/message` 表示命令结果，领域结果放在 `deletion` 内，包含 `local_deleted/partial/failed` 和备份信息。不能再扁平化同名字段，否则批删会把成功误报为失败。
 - “删除无效会话”检查全量本地数据库，不只当前页。确认后只全量扫描一次，再对每个会话用 `recheck_session_health` 单独复核、备份并删除；不能每删一个就全量重扫，否则几百个会话会长时间卡在“处理中”。相关 Codex 应用必须保持退出。
-- 新版 Codex 会把旧 rollout 压缩成 `.jsonl.zst`，数据库仍记录原 `.jsonl` 路径。恢复来源检查必须同时认 `.zst` 文件及其文件名里的 ID，否则有内容的会话会被当成无效误删。
+- 新版 Codex 会把旧 rollout 压缩成 `.jsonl.zst`，数据库仍可能记录原 `.jsonl` 路径。恢复来源检查识别两种文件，普通删除和撤销按实际磁盘格式备份及恢复。
 - 远程、归档、有恢复文件或备份的会话受保护；确认期间恢复的会话跳过，进程重新启动时停止。中途停止仍保留已完成数量和剩余失败原因。
 - 对话内容还在、但项目目录（cwd 为绝对路径且确认不存在）已删除的会话单列为第二类，单独确认后走普通备份删除；目录读取出错、相对路径或已归档的会话不列入。
 - 会话页按项目分组时，组标题右侧可删除整个项目的会话：后端 `list_project_local_sessions` 按规范化路径（去 `\\?\`、统一斜杠、去尾斜杠、忽略大小写）在全部本地库中匹配，前端确认后逐个走普通备份删除。
