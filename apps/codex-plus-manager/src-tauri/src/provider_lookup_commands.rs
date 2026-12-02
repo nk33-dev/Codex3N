@@ -63,7 +63,7 @@ pub async fn fetch_provider_models(
             (Some(saved), true) => saved.clone(),
             (None, true) if provider_id.is_some() => {
                 anyhow::bail!(
-                    "供应商池里没有 {}",
+                    "共享供应商里没有 {}",
                     provider_id.as_deref().unwrap_or_default()
                 )
             }

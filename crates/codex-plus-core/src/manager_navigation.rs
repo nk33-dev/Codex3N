@@ -129,7 +129,7 @@ fn normalize_navigation(
         navigation.page = "enhance".to_string();
     }
     match (navigation.page.as_str(), navigation.section.as_deref()) {
-        ("settings" | "pluginMarket" | "weixin", None)
+        ("settings" | "pluginMarket" | "weixin" | "sessions", None)
         | ("enhance", None | Some("stepwise" | "dictation" | "promptEnhance"))
         | ("relay", None) => Ok(navigation),
         _ => anyhow::bail!(
@@ -143,6 +143,15 @@ fn normalize_navigation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_sessions_navigation_for_provider_recovery() {
+        let intent = ManagerNavigationIntent {
+            page: "sessions".into(),
+            section: None,
+        };
+        assert_eq!(normalize_navigation(intent.clone()).unwrap(), intent);
+    }
 
     #[test]
     fn saves_and_consumes_stepwise_navigation_once() {

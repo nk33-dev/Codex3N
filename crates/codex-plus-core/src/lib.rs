@@ -15,11 +15,17 @@ pub mod builtin_takeover;
 pub mod bundled_extensions;
 pub mod ccs_import;
 pub mod cdp;
+pub mod chatgpt_compat;
+pub mod chatgpt_compat_apply;
+pub mod claude_auto_takeover;
 pub mod claude_hooks;
 #[cfg(any(target_os = "windows", test))]
 mod claude_ion_asar;
 pub mod claude_local_backend;
 pub mod claude_localization;
+pub mod claude_page_host;
+pub mod claude_page_market;
+pub mod claude_provider_sources;
 pub mod codex_app_state;
 pub mod codex_cli_version;
 pub mod codex_home;
@@ -36,6 +42,7 @@ pub(crate) mod context_usage;
 pub mod cu_activity;
 pub mod custom_prompts;
 pub mod diagnostic_log;
+pub mod diagnostic_redaction;
 pub mod dictation;
 pub mod disclaimed_spawn;
 pub mod dream_skin;
@@ -51,6 +58,7 @@ pub mod extension_discovery;
 pub mod extension_launch;
 pub mod foreign_reasoning;
 pub mod gateway;
+pub mod gemini_bridge;
 pub mod git_maintenance;
 pub mod global_dictation;
 pub mod grok_config;
@@ -60,6 +68,7 @@ pub mod http_client;
 pub mod install;
 pub mod launcher;
 pub mod macos_window;
+pub mod magpie_import;
 pub mod managed_mcp;
 pub mod manager_navigation;
 pub mod mcp_config;
@@ -121,6 +130,7 @@ pub(crate) mod rollout_file;
 pub mod routes;
 pub mod script_market;
 pub mod secret_store;
+pub mod session_names;
 pub mod session_tuning;
 pub mod settings;
 pub mod settings_catalog;
@@ -131,9 +141,12 @@ pub mod status;
 pub mod stepwise;
 pub mod sub2api;
 pub mod task_board;
+#[doc(hidden)]
+pub mod test_sandbox;
 pub mod tools;
 pub mod update;
 pub mod upstream_model_meta;
+pub mod user_dirs;
 pub mod user_scripts;
 pub mod version;
 pub mod vision;
@@ -163,6 +176,12 @@ pub fn windows_open_url(url: &str) -> anyhow::Result<()> {
 #[cfg(windows)]
 pub fn windows_activate_process_window(process_id: u32) -> bool {
     windows_integration::activate_process_window(process_id)
+}
+
+/// 只唤起已显示（含最小化）的窗口，不把隐藏窗口翻出来（管理器二次启动用，issue #3223）。
+#[cfg(windows)]
+pub fn windows_activate_visible_process_window(process_id: u32) -> bool {
+    windows_integration::activate_visible_process_window(process_id)
 }
 
 /// 设置 Codex++ 任务栏分组、名称和重启入口，保留 Codex 自己的图标。
@@ -195,4 +214,11 @@ pub fn windows_try_enumerate_processes()
 #[cfg(windows)]
 pub fn windows_process_command_line(process_id: u32) -> Option<String> {
     windows_integration::process_command_line(process_id)
+}
+
+/// 单元测试也进家目录沙箱：测试不许碰用户的真实目录（见 [`test_sandbox`]）。
+#[cfg(test)]
+#[ctor::ctor]
+fn enter_test_sandbox() {
+    test_sandbox::enter();
 }

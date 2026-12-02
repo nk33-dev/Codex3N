@@ -4,20 +4,19 @@ import test from "node:test";
 import ts from "typescript";
 import { historyRecoveryStatusLabel } from "./history-recovery-report.ts";
 import { EN_PLAIN } from "./i18n-en.ts";
+import { readAppSource } from "./app-source.test-helper.ts";
 
 test("session index repair report keeps abort and truncation notices outside issue details", async () => {
-  const source = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const source = readAppSource();
   assert.match(source, /issuesTruncated\?: number;/);
   assert.match(source, /abortedReason\?: string \| null;/);
   assert.match(source, /warnings\?: string\[\];/);
 
-  const file = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const maintenance = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "SessionMaintenance");
-  assert.ok(maintenance);
-  const body = maintenance.getText(file);
-  const reportStart = body.indexOf("{sessionIndexRepairReport ? (");
-  const reportEnd = body.length;
-  const report = body.slice(reportStart, reportEnd);
+  // 报告在 SessionRepairPanel 里，它是 SessionRepairPanel.tsx 的最后一个声明，报告一直到文件末尾。
+  const panel = await readFile(new URL("./SessionRepairPanel.tsx", import.meta.url), "utf8");
+  const reportStart = panel.indexOf("{sessionIndexRepairReport ? (");
+  const reportEnd = panel.length;
+  const report = panel.slice(reportStart, reportEnd);
 
   const abortNotice = report.indexOf('role="alert"');
   const warningNotice = report.indexOf("{sessionIndexRepairReport.warnings?.map");
@@ -47,7 +46,7 @@ test("frontend recovery reports distinguish pending and every terminal result wi
     );
     assert.notEqual(translated, expected);
   }
-  const source = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const source = readAppSource();
   const start = source.indexOf("{sessionIndexRepairReport.frontendRecovery ? (");
   const end = source.indexOf(") : null}", start);
   const report = source.slice(start, end);

@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.test-helper.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -29,7 +30,7 @@ test("authoritative model groups merge non-adjacent IDs and separate identical n
 });
 
 test("active ProjectSessionPage owns repair panel and enabled actions call existing callbacks", () => {
-  const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+  const source = readAppSource();
   const app = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const panels: ts.JsxSelfClosingElement[] = [];
   const walk = (node: ts.Node) => { if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(app) === "ProjectSessionPage") panels.push(node); ts.forEachChild(node, walk); };
@@ -62,6 +63,8 @@ test("active ProjectSessionPage owns repair panel and enabled actions call exist
     RefreshCw: "RefreshCw", Wrench: "Wrench", Save: "Save", Trash2: "Trash2", SettingsSaveActions: "SettingsSaveActions", Info: "Info", ChevronDown: "ChevronDown", isProviderSyncTargetSelectable, providerSyncTargetLabel: () => "人工目标",
     providerSyncItem: enhancementItem("providerSyncEnabled"),
     sessionIndexRepairItem: enhancementItem("sessionIndexRepairEnabled"),
+    threadModelFollowItem: enhancementItem("threadModelFollowSwitchEnabled"),
+    keepProjectsItem: enhancementItem("keepProjectsWithoutAccount"),
   });
   vm.runInContext(ts.transpileModule(fn.getText(app) + "\n" + saveActions.getText(app), { compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", jsxFragmentFactory: "fragment", target: ts.ScriptTarget.ES2022 } }).outputText, context);
   let synced = 0; let repaired = 0; let saved = 0; let recovered = 0;
@@ -124,7 +127,7 @@ test("active ProjectSessionPage owns repair panel and enabled actions call exist
 });
 
 test("all full saves require their own revision and conflicts preserve the caller draft", async () => {
-  const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+  const source = readAppSource();
   const app = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let initializer = "";
   const find = (node: ts.Node) => {

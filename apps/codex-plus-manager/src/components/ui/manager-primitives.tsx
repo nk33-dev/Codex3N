@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 
-import type { ProviderSyncTargetOption, ProviderSyncTargetSource } from "../../App";
+import type { ProviderSyncTargetOption, ProviderSyncTargetSource } from "../../app-types";
 import { isProviderSyncTargetSelectable } from "../../provider-sync-target";
 
 const providerSyncSourceLabels: Record<ProviderSyncTargetSource, string> = {

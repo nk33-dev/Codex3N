@@ -2,10 +2,10 @@ use super::{
     LocalSession, SchemaKind, codex_thread_filter, optional_column_expression, schema_kind,
     table_columns,
 };
+use codex_plus_core::session_names::ThreadNameCache;
 use rusqlite::{Connection, OpenFlags, Row, params_from_iter};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
@@ -17,80 +17,99 @@ const INDEX_MAX_AGE: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub struct LocalSessionPage {
     pub sessions: Vec<LocalSession>,
+    /// 筛选后的会话总数（不筛选时就是全部会话数）。
     pub total_count: usize,
     pub has_more: bool,
     pub errors: Vec<String>,
+    /// 筛选结果里每个项目（`normalized_project_path`）的会话数，按最近使用排序；
+    /// 分页只截会话，不截这里，界面按项目分组时用它显示整个项目的数量。
+    pub projects: Vec<(String, usize)>,
+}
+
+/// 会话列表的筛选条件，全部留空就是不筛选。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalSessionFilter {
+    /// 按空白切成多个词，标题（侧栏线程名优先）、目录、ID、供应商里每个词都出现才算命中，不区分大小写。
+    pub query: String,
+    /// 只要这个项目目录下的会话，按 `normalized_project_path` 比较。
+    pub cwd: Option<String>,
+    /// `Some(true)` 只要已归档的，`Some(false)` 只要未归档的。
+    pub archived: Option<bool>,
+}
+
+impl LocalSessionFilter {
+    fn keeps_entry(&self, entry: &IndexEntry, cwd: Option<&str>) -> bool {
+        self.archived
+            .is_none_or(|archived| entry.archived == archived)
+            && cwd.is_none_or(|cwd| entry.project == cwd)
+    }
+}
+
+/// 项目目录的分组身份：统一分隔符、去掉末尾斜杠，保留大小写和空格；
+/// 去掉 Windows 长路径前缀（`\\?\C:\` → `C:/`，`\\?\UNC\srv\share` → `//srv/share`，#2791），
+/// 盘符统一大写（VS Code 里起的 Agent 会记成 `c:\…`，#2937）。和前端 `normalizeProjectPath` 一致。
+pub fn normalized_project_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    let mut plain = path;
+    for prefix in ["//?/", "//./"] {
+        let Some(rest) = path.strip_prefix(prefix) else {
+            continue;
+        };
+        if rest
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case("UNC/"))
+        {
+            return format!("//{}", &rest[4..]);
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'/')
+        {
+            plain = rest;
+        }
+        break;
+    }
+    let bytes = plain.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/')
+    {
+        let mut upper = plain.to_string();
+        upper[..1].make_ascii_uppercase();
+        return upper;
+    }
+    plain.to_string()
+}
+
+/// 按出现顺序（列表已按最近使用排序）累计每个项目的会话数。
+fn count_projects<'a>(projects: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut positions: HashMap<&str, usize> = HashMap::new();
+    for project in projects {
+        match positions.get(project) {
+            Some(&index) => counts[index].1 += 1,
+            None => {
+                positions.insert(project, counts.len());
+                counts.push((project.to_string(), 1));
+            }
+        }
+    }
+    counts
 }
 
 #[derive(Default)]
 pub struct LocalSessionPager {
     databases: Vec<(PathBuf, CachedDatabase)>,
-    // 只缓存 ID、排序键和来源，不缓存可能很长的标题或路径，也不常驻数据库连接。
+    // 只缓存 ID、排序键、来源和筛选用的项目目录、归档状态，不缓存可能很长的标题，也不常驻数据库连接。
     order: Vec<(usize, usize)>,
     // Codex 侧栏线程名（session_index.jsonl）的缓存，文件不变就不重读（#1976）。
     thread_names: ThreadNameCache,
     #[cfg(test)]
     after_snapshot: Option<Box<dyn FnOnce() + Send>>,
-}
-
-#[derive(Default)]
-struct ThreadNameCache {
-    path: PathBuf,
-    refreshed_at: Option<Instant>,
-    stamp: Option<FileStamp>,
-    names: Arc<HashMap<String, String>>,
-    revision: u64,
-}
-
-impl ThreadNameCache {
-    fn names(&mut self, path: &Path) -> Arc<HashMap<String, String>> {
-        // 只比较长度与时间戳：Codex 改名是追加写，我们自己的清理是原子替换，两者都会改变指纹。
-        let stamp = FileStamp::read(path, 0).ok().flatten();
-        let reusable = self.path == path
-            && stamp.is_some()
-            && stamp == self.stamp
-            && self
-                .refreshed_at
-                .is_some_and(|time| time.elapsed() < INDEX_MAX_AGE);
-        if !reusable {
-            self.path = path.to_path_buf();
-            self.refreshed_at = Some(Instant::now());
-            // 线程名只是显示用途；读不到就回落 threads.title，不把整页标记为失败。
-            let names = match std::fs::read(path) {
-                Ok(bytes) if stamp.is_some() => parse_session_index_thread_names(&bytes),
-                _ => HashMap::new(),
-            };
-            if self.names.as_ref() != &names {
-                self.names = Arc::new(names);
-                self.revision = self.revision.wrapping_add(1);
-            }
-            self.stamp = stamp;
-        }
-        self.names.clone()
-    }
-}
-
-/// 解析 Codex 的 session_index.jsonl：追加写，同一 ID 以最后一条非空 thread_name 为准，坏行跳过。
-fn parse_session_index_thread_names(bytes: &[u8]) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    for line in bytes.split(|byte| *byte == b'\n') {
-        let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
-            continue;
-        };
-        let (Some(id), Some(name)) = (
-            record.get("id").and_then(serde_json::Value::as_str),
-            record
-                .get("thread_name")
-                .and_then(serde_json::Value::as_str),
-        ) else {
-            continue;
-        };
-        let (id, name) = (id.trim(), name.trim());
-        if !id.is_empty() && !name.is_empty() {
-            names.insert(id.to_string(), name.to_string());
-        }
-    }
-    names
 }
 
 #[derive(Default)]
@@ -107,6 +126,9 @@ struct IndexEntry {
     id: String,
     updated_at_ms: Option<i64>,
     matches: bool,
+    /// `normalized_project_path(cwd)`，按项目筛选、计数时不用再读详情。
+    project: String,
+    archived: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -174,7 +196,35 @@ impl LocalSessionPager {
         offset: usize,
         limit: usize,
     ) -> LocalSessionPage {
-        self.search_page_with_thread_names(codex_home, paths, offset, limit, "")
+        self.list_filtered_page_with_thread_names(
+            codex_home,
+            paths,
+            &LocalSessionFilter::default(),
+            offset,
+            limit,
+        )
+    }
+
+    /// 按 `filter` 筛选后分页。项目目录、归档状态直接在缓存的索引上筛，只读当前页详情；
+    /// 搜索在索引阶段匹配侧栏名称或数据库标题，分页后只读当前页详情。
+    pub fn list_filtered_page_with_thread_names(
+        &mut self,
+        codex_home: &Path,
+        paths: &[PathBuf],
+        filter: &LocalSessionFilter,
+        offset: usize,
+        limit: usize,
+    ) -> LocalSessionPage {
+        let (names, revision) = self
+            .thread_names
+            .snapshot(&codex_home.join("session_index.jsonl"));
+        let mut page = self.search_page_inner(paths, filter, offset, limit, Some(&names), revision);
+        for session in &mut page.sessions {
+            if let Some(name) = names.get(&session.id) {
+                session.title.clone_from(name);
+            }
+        }
+        page
     }
 
     pub fn search_page_with_thread_names(
@@ -185,27 +235,13 @@ impl LocalSessionPager {
         limit: usize,
         search: &str,
     ) -> LocalSessionPage {
-        let names = self
-            .thread_names
-            .names(&codex_home.join("session_index.jsonl"));
-        let mut page = self.search_page_inner(
-            paths,
-            offset,
-            limit,
-            search,
-            Some(&names),
-            self.thread_names.revision,
-        );
-        for session in &mut page.sessions {
-            if let Some(name) = names.get(&session.id) {
-                session.title.clone_from(name);
-            }
-        }
-        page
+        let filter = LocalSessionFilter {
+            query: search.into(),
+            ..Default::default()
+        };
+        self.list_filtered_page_with_thread_names(codex_home, paths, &filter, offset, limit)
     }
 
-    /// 每个库在短读事务内校验索引并读取详情，确保同一库的总数和页面一致。
-    /// 独立数据库之间没有全局事务；同一 ID 按最新时间取值，时间相同时保留输入路径顺序。
     pub fn list_page(
         &mut self,
         paths: &[PathBuf],
@@ -222,19 +258,29 @@ impl LocalSessionPager {
         limit: usize,
         search: &str,
     ) -> LocalSessionPage {
-        self.search_page_inner(paths, offset, limit, search, None, 0)
+        self.search_page_inner(
+            paths,
+            &LocalSessionFilter {
+                query: search.into(),
+                ..Default::default()
+            },
+            offset,
+            limit,
+            None,
+            0,
+        )
     }
 
     fn search_page_inner(
         &mut self,
         paths: &[PathBuf],
+        filter: &LocalSessionFilter,
         offset: usize,
         limit: usize,
-        search: &str,
         thread_names: Option<&HashMap<String, String>>,
         thread_names_revision: u64,
     ) -> LocalSessionPage {
-        let search = search.trim().to_lowercase();
+        let search = filter.query.trim().to_lowercase();
         let mut page = LocalSessionPage::default();
         let mut changed = false;
         if !self.databases.iter().map(|(path, _)| path).eq(paths) {
@@ -303,9 +349,9 @@ impl LocalSessionPager {
                     changed = true;
                     let query = session_query(&transaction)?;
                     let fields = if search.is_empty() {
-                        "id, updated_at_ms"
+                        "id, updated_at_ms, cwd, archived"
                     } else {
-                        "id, updated_at_ms, title, cwd, model_provider"
+                        "id, updated_at_ms, cwd, archived, title, model_provider"
                     };
                     let mut statement =
                         transaction.prepare(&format!("SELECT {fields} FROM ({query})"))?;
@@ -321,10 +367,10 @@ impl LocalSessionPager {
                                     thread_names
                                         .and_then(|names| names.get(&id))
                                         .cloned()
-                                        .or(row.get::<_, Option<String>>(2)?)
+                                        .or(row.get::<_, Option<String>>(4)?)
                                         .unwrap_or_default(),
-                                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                                    row.get::<_, Option<String>>(4)?.unwrap_or_default()
+                                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                                    row.get::<_, Option<String>>(5)?.unwrap_or_default()
                                 )
                                 .to_lowercase();
                                 search.split_whitespace().all(|term| text.contains(term))
@@ -333,6 +379,10 @@ impl LocalSessionPager {
                                 id,
                                 updated_at_ms: row.get(1)?,
                                 matches,
+                                project: normalized_project_path(
+                                    &row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                                ),
+                                archived: row.get::<_, Option<i64>>(3)?.unwrap_or_default() != 0,
                             })
                         })?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -388,11 +438,33 @@ impl LocalSessionPager {
             self.order.retain(|item| entry(item).matches);
         }
 
-        page.total_count = self.order.len();
+        let entry = |&(source, index): &(usize, usize)| {
+            &snapshots[source]
+                .as_ref()
+                .expect("索引仅来自成功的读快照")
+                .2[index]
+        };
+        let cwd = filter.cwd.as_deref().map(normalized_project_path);
+        let filtered = filter.archived.is_some() || cwd.is_some();
+        let matching: Vec<(usize, usize)> = if filtered {
+            self.order
+                .iter()
+                .copied()
+                .filter(|item| filter.keeps_entry(entry(item), cwd.as_deref()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let matching = if filtered {
+            &matching[..]
+        } else {
+            &self.order[..]
+        };
+        page.total_count = matching.len();
+        page.projects = count_projects(matching.iter().map(|item| entry(item).project.as_str()));
         page.has_more = offset.saturating_add(limit) < page.total_count;
-        let selected = self
-            .order
-            .get(offset..offset.saturating_add(limit).min(self.order.len()))
+        let selected = matching
+            .get(offset.min(matching.len())..offset.saturating_add(limit).min(matching.len()))
             .unwrap_or_default();
         for (source, snapshot) in snapshots.iter().enumerate() {
             let Some((path, transaction, index, query)) = snapshot else {

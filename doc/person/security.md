@@ -50,6 +50,8 @@ RUSTSEC-2026-0367/0368/0369。`sherpa-onnx-sys 1.13.8` 尚固定依赖 zip 2，
 版本保持一致。来源、许可证及移除条件见该目录的 `PATCH.md`。Skills、插件和主题包
 继续沿用各自的路径、链接与体积校验。
 
+Claude Desktop 本地模式的上游核心也固定了 zip 2；根清单使用 [ClaudeMom 源码补丁](../../vendor/claude-local/PATCH.md) 将其更新至同一版本。锁文件中的 cookie 0.18.3 和 url 2.5.9 分别覆盖 RUSTSEC-2026-0594、RUSTSEC-2026-0592。
+
 ZIP 9.0.5 同时覆盖本地头与中央目录名称不一致的 RUSTSEC-2026-0548。锁文件中的 `quinn-proto` 至少 0.11.19、`quinn-udp` 至少 0.5.16，覆盖流限额、Retry token 和截断数据报接收循环的公告；不通过忽略漏洞放行。
 
 ## CI 与发布

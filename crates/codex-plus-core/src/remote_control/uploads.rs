@@ -251,7 +251,7 @@ pub fn attachments_from(body: &Value) -> anyhow::Result<Vec<Attachment>> {
 }
 
 fn home_dir() -> PathBuf {
-    directories::BaseDirs::new()
+    crate::user_dirs::BaseDirs::new()
         .map(|dirs| dirs.home_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("/"))
 }

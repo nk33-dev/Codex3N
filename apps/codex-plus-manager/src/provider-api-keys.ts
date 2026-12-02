@@ -1,4 +1,5 @@
 import type { RelayApiKey, RelayProfile } from "./provider-types";
+export type { RelayApiKey } from "./provider-types";
 
 const DEFAULT_KEY_ID = "default";
 

@@ -32,6 +32,8 @@ env:
 
 permissions:
   contents: write
+  # 发布后触发官网重新部署（gh workflow run pages.yml）。
+  actions: write
 
 jobs:
   verify-release:
@@ -164,9 +166,22 @@ jobs:
         run: cargo test -p codex-plus-data -- --test-threads=1
 
   windows-installer:
+    name: Windows installer (${{ matrix.windows_arch }})
     if: startsWith(github.event.release.tag_name || inputs.tag, 'v') && contains(github.event.release.tag_name || inputs.tag, '-3n.') && (github.event_name == 'release' || inputs.platform == 'all' || inputs.platform == 'windows')
     needs: [verify-release, verify-tests]
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    # arm64 不参与发布门槛（同 Linux .deb）：失败只少 arm64 附件，x64 / macOS 照常发布，事后补跑。
+    continue-on-error: ${{ matrix.optional }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            windows_arch: x64
+            optional: false
+          - runner: windows-11-arm
+            windows_arch: arm64
+            optional: true
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v7
@@ -184,7 +199,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-windows-installer
+          shared-key: release-windows-installer-${{ matrix.windows_arch }}
 
       # 缓存可能只留下原生库空目录，连同 sys 编译记录清理后由 build.rs 重新准备。
       - name: Refresh sherpa-onnx native libraries
@@ -237,6 +252,14 @@ jobs:
         working-directory: apps/codex-plus-manager
         run: npm run vite:build
 
+      # 和 pr-build.yml 一样：缓存恢复出的 sherpa-onnx 预编译目录可能缺静态库（11-22 起链接时报找不到
+      # sherpa-onnx-c-api），缺了就挪走让构建脚本重新下载，并清掉这个包的 build-script 输出。
+      - name: Check sherpa-onnx prebuilt cache
+        shell: bash
+        run: |
+          node scripts/prepare-sherpa-cache.mjs
+          cargo clean --release --package sherpa-onnx-sys
+
       - name: Build application
         run: cargo build --release
 
@@ -252,7 +275,7 @@ jobs:
         run: |
           $version = ($env:RELEASE_TAG).TrimStart("v", "V")
           New-Item -ItemType Directory -Force dist/windows | Out-Null
-          Compress-Archive -Path dist/windows/app/* -DestinationPath "dist/windows/Codex3N-$version-windows-x64.zip" -Force
+          Compress-Archive -Path dist/windows/app/* -DestinationPath "dist/windows/Codex3N-$version-windows-${{ matrix.windows_arch }}.zip" -Force
 
       - name: Build Windows installer
         shell: pwsh
@@ -274,7 +297,7 @@ jobs:
           Push-Location scripts/installer/windows
           try {
             $viVersion = if ($version -match '^(\d+)\.(\d+)\.(\d+)') { "$($Matches[1]).$($Matches[2]).$($Matches[3]).0" } else { "0.0.0.0" }
-            & $makensis "/INPUTCHARSET" "UTF8" "/DVERSION=$version" "/DVI_VERSION=$viVersion" CodexPlusPlus.nsi
+            & $makensis "/INPUTCHARSET" "UTF8" "/DVERSION=$version" "/DVI_VERSION=$viVersion" "/DARCH=${{ matrix.windows_arch }}" CodexPlusPlus.nsi
             if ($LASTEXITCODE -ne 0) { throw "NSIS 打包失败，退出码 $LASTEXITCODE" }
           } finally {
             Pop-Location
@@ -605,7 +628,10 @@ jobs:
             const sums = names.map((name) => `${hashes.get(name)}  ${name}`).join("\n") + "\n";
             fs.writeFileSync("SHA256SUMS.txt", sums);
 
-            const assets = names.map((name) => ({
+            const isArm64 = (name) => /-arm64[-.]/i.test(name);
+            const assets = [...names]
+              .sort((a, b) => Number(isArm64(a)) - Number(isArm64(b)))
+              .map((name) => ({
               name,
               url: `${baseUrl}/${encodeURIComponent(name)}`,
               sha256: hashes.get(name),

@@ -31,6 +31,8 @@ struct ModelSource {
     headers: Vec<crate::settings::RelayHeaderKeyValue>,
     /// Anthropic Messages 协议：模型列表要 `x-api-key` + `anthropic-version`，且默认只返回 20 条。
     anthropic: bool,
+    /// Google Gemini 协议：模型列表走 `/v1beta/models?pageSize=1000` 并用 `x-goog-api-key` 认证。
+    gemini: bool,
 }
 
 struct CachedModels {
@@ -251,6 +253,15 @@ fn live_gateway_model_catalog(home: &Path, profile: &RelayProfile) -> Option<Val
         .iter()
         .find(|model| **model == config.effective_model)
         .or_else(|| models.first());
+    let profile_default = crate::relay_config::relay_profile_model(profile);
+    let agent_default = models
+        .iter()
+        .find(|slug| {
+            metadata
+                .get(*slug)
+                .is_some_and(|row| row["codex_plus_agent_default"] == true)
+        })
+        .or_else(|| models.iter().find(|slug| **slug == profile_default));
     Some(json!({
         "status": source["status"],
         "message": source["message"],
@@ -261,7 +272,7 @@ fn live_gateway_model_catalog(home: &Path, profile: &RelayProfile) -> Option<Val
         "model_provider": profile.id,
         "codex_model_provider": effective.get("model_provider"),
         "provider_name": profile.name,
-        "default_model": model.map(String::as_str).unwrap_or_default(),
+        "default_model": agent_default.map(String::as_str).unwrap_or_default(),
         "models": models,
         "modelMetadata": metadata,
         "sources": [source],
@@ -340,6 +351,7 @@ fn runtime_context_value(home: &Path) -> anyhow::Result<Value> {
         })
         .transpose()?;
     let mut contexts = Map::new();
+    let mut effective_windows = Map::new();
     for model in models {
         let slug = model
             .get("slug")
@@ -363,8 +375,18 @@ fn runtime_context_value(home: &Path) -> anyhow::Result<Value> {
                 "model_auto_compact_token_limit": compact
             }),
         );
+        if let Some(percent) = model
+            .get("effective_context_window_percent")
+            .and_then(Value::as_i64)
+            .filter(|percent| (1..=100).contains(percent))
+        {
+            effective_windows.insert(
+                slug.to_string(),
+                json!(((window as i128 * percent as i128) / 100) as i64),
+            );
+        }
     }
-    Ok(json!({ "status": "ok", "models": contexts }))
+    Ok(json!({ "status": "ok", "models": contexts, "effectiveWindows": effective_windows }))
 }
 
 #[cfg(test)]
@@ -390,6 +412,23 @@ mod runtime_context_tests {
         let catalog = live_gateway_model_catalog(home.path(), &profile).unwrap();
         assert_eq!(catalog["models"], json!(["added"]));
         assert_eq!(catalog["model"], "added");
+        assert_eq!(catalog["default_model"], "");
+        let next_profile = RelayProfile {
+            model: "added".into(),
+            ..profile.clone()
+        };
+        std::fs::write(&path, r#"{"models":[{"slug":"old"},{"slug":"added"}]}"#).unwrap();
+        let selected = live_gateway_model_catalog(home.path(), &next_profile).unwrap();
+        assert_eq!(selected["model"], "old");
+        assert_eq!(selected["default_model"], "added");
+        std::fs::write(
+            &path,
+            r#"{"models":[{"slug":"old"},{"slug":"added","codex_plus_agent_default":true}]}"#,
+        )
+        .unwrap();
+        let refreshed = live_gateway_model_catalog(home.path(), &profile).unwrap();
+        assert_eq!(refreshed["model"], "old");
+        assert_eq!(refreshed["default_model"], "added");
         assert_eq!(catalog["model_provider"], profile.id);
         assert_eq!(
             catalog["modelMetadata"]["added"]["codex_plus_group_id"],
@@ -483,6 +522,7 @@ mod runtime_context_tests {
                 context["models"]["model-b"]["model_auto_compact_token_limit"],
                 100000
             );
+            assert_eq!(context["effectiveWindows"], json!({ "model-a": 124518 }));
         }
     }
 
@@ -684,6 +724,7 @@ async fn relay_profile_model_catalog_value(home: &Path, profile: &RelayProfile) 
             api_key,
             headers: profile.custom_headers.clone(),
             anthropic: profile.protocol == crate::settings::RelayProtocol::AnthropicMessages,
+            gemini: profile.protocol == crate::settings::RelayProtocol::Gemini,
         };
         let endpoint = models_endpoint(base_url);
         match crate::http_client::client_for_relay_url(&profile.user_agent, &profile, &endpoint) {
@@ -1342,6 +1383,7 @@ fn model_sources_from_environment(
         },
         headers: Vec::new(),
         anthropic: false,
+        gemini: false,
     }]
 }
 
@@ -1380,6 +1422,7 @@ fn model_source_from_config(
         api_key,
         headers: Vec::new(),
         anthropic: false,
+        gemini: false,
     })
 }
 
@@ -1439,7 +1482,11 @@ async fn fetch_models_payload_from_source(
     source: &ModelSource,
     timeout: std::time::Duration,
 ) -> (Vec<String>, Value, Option<Value>) {
-    let mut endpoint = models_endpoint(&source.base_url);
+    let mut endpoint = if source.gemini {
+        crate::gemini_bridge::gemini_models_url(&safe_url_for_status(&source.base_url))
+    } else {
+        models_endpoint(&source.base_url)
+    };
     if source.anthropic && !endpoint.is_empty() {
         // Anthropic 的 /v1/models 默认一页 20 条，一次取满（上限 1000）。
         endpoint.push(if endpoint.contains('?') { '&' } else { '?' });
@@ -1475,8 +1522,17 @@ async fn fetch_models_payload_from_source(
     if !source.api_key.is_empty()
         && !crate::relay_headers::has_authorization(&source.headers)
         && !official_anthropic
+        && !source.gemini
     {
         request = request.bearer_auth(&source.api_key);
+    }
+    if source.gemini {
+        if !source.api_key.is_empty()
+            && !has_header(crate::gemini_bridge::GEMINI_API_KEY_HEADER)
+            && !crate::relay_headers::has_authorization(&source.headers)
+        {
+            request = request.header(crate::gemini_bridge::GEMINI_API_KEY_HEADER, &source.api_key);
+        }
     }
     if source.anthropic {
         // 官方只认 x-api-key；第三方中转常常两种都收，Bearer 已在上面带上。
@@ -1735,6 +1791,7 @@ fn relay_profile_model_source(profile: &RelayProfile) -> anyhow::Result<ModelSou
         api_key: crate::relay_config::relay_profile_api_key(profile),
         headers: profile.custom_headers.clone(),
         anthropic: profile.protocol == crate::settings::RelayProtocol::AnthropicMessages,
+        gemini: profile.protocol == crate::settings::RelayProtocol::Gemini,
     };
     if source.base_url.is_empty() {
         anyhow::bail!("Base URL 不能为空");
@@ -1752,11 +1809,10 @@ async fn fetch_official_login_model_ids(
     let credential = crate::official_login::resolve_official_credential(profile, false).await?;
     let base = crate::official_login::official_base_url();
     let endpoint = format!("{}/models", base.trim().trim_end_matches('/'));
-    // 先在阻塞线程里探测本机安装的 Codex 版本（有缓存），旧 models_cache 不再把目录限制在旧客户端上（#3178）。
-    let _ = tokio::task::spawn_blocking(crate::codex_cli_version::installed_codex_version).await;
     let version = crate::gateway::chatgpt_backend::codex_version(
         &crate::codex_home::default_codex_home_dir(),
-    );
+    )
+    .await;
     let client =
         crate::http_client::client_for_relay_url(&profile.user_agent, &profile, &endpoint)?;
     let mut request = client
@@ -1872,6 +1928,20 @@ fn parse_model_payload(payload: &Value) -> Vec<String> {
             .filter_map(|item| {
                 item.as_str().map(str::to_string).or_else(|| {
                     item.as_object().and_then(|object| {
+                        // Gemini 模型列表会混入仅支持 embedContent / predict 的非聊天模型；
+                        // 显式给了 supportedGenerationMethods 时只留支持 generateContent 的。
+                        if let Some(methods) = object
+                            .get("supportedGenerationMethods")
+                            .and_then(Value::as_array)
+                        {
+                            if !methods.is_empty()
+                                && !methods
+                                    .iter()
+                                    .any(|m| m.as_str() == Some("generateContent"))
+                            {
+                                return None;
+                            }
+                        }
                         ["id", "model", "name"]
                             .iter()
                             .filter_map(|key| {
@@ -2179,6 +2249,27 @@ mod model_fetch_tests {
         let home = tempfile::tempdir().unwrap();
         let catalog = relay_profile_model_catalog_value(home.path(), &profile).await;
         assert_eq!(catalog["default_model"], "qwen3-coder");
+    }
+
+    #[test]
+    fn gateway_catalog_keeps_bound_default_separate_from_current_model() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), "model = 'current'\n").unwrap();
+        let mut profile = RelayProfile {
+            id: crate::gateway::apply::CODEX_GATEWAY_RELAY_ID.into(),
+            model: "current".into(),
+            model_list: "current\nbound".into(),
+            config_contents: "model = 'bound'\n".into(),
+            ..RelayProfile::default()
+        };
+        let catalog = relay_profile_model_catalog_value(home.path(), &profile);
+        assert_eq!(catalog["effective_config_model"], "current");
+        assert_eq!(catalog["default_model"], "bound");
+        profile.model_list = "current".into();
+        assert_eq!(
+            relay_profile_model_catalog_value(home.path(), &profile)["default_model"],
+            ""
+        );
     }
 
     #[test]
@@ -2514,6 +2605,7 @@ mod model_fetch_tests {
             api_key: "key".to_string(),
             headers: Vec::new(),
             anthropic: false,
+            gemini: false,
         };
         let (_, status) = fetch_models_from_source_with_timeout(
             &client,

@@ -66,7 +66,7 @@ pub fn default_app_state_dir() -> PathBuf {
 }
 
 fn default_state_base_dir() -> PathBuf {
-    if let Some(dirs) = directories::BaseDirs::new() {
+    if let Some(dirs) = crate::user_dirs::BaseDirs::new() {
         return dirs.config_dir().join("Codex3N");
     }
     PathBuf::from(APP_STATE_DIR)

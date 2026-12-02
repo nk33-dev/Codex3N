@@ -21,8 +21,10 @@ export function launchCompletionNotice(
   if (resolution === "failed") {
     return { status: "failed", message: status?.message ? tr(status.message) : tr("Codex 启动失败。") };
   }
-  return { status: "ok", message: status?.status === "running_degraded"
-    ? tr("Codex 已启动，增强功能仍在等待页面连接。") : tr("Codex 已成功启动。") };
+  if (status?.status === "running_degraded") {
+    return { status: "accepted", message: tr("Codex 已启动，增强功能仍在等待页面连接。") };
+  }
+  return { status: "ok", message: tr("Codex 已成功启动。") };
 }
 
 export function resolveLaunchStatus(
