@@ -14,7 +14,6 @@ export const ROUTE_ALIASES = {
   about: "settings",
   relayEnvironment: "relay",
   recommendations: "home",
-  dreamSkin: "enhance",
   overview: "relay",
 } as const;
 

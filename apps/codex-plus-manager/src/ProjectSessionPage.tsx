@@ -118,7 +118,7 @@ export function ProjectSessionPage({
     mounted.current = true;
     return () => { mounted.current = false; ++revision.current; };
   }, []);
-  const disabled = loading || operationPending || projectLoading !== null || query.trim() !== (sessions?.query ?? "") || sessionArchiveFilter(archiveView) !== (sessions ? sessions.archived : false);
+  const disabled = loading || operationPending || projectLoading !== null || query.trim() !== (sessions?.query ?? "") || sessionArchiveFilter(archiveView) !== (sessions?.archived === null ? null : sessions?.archived ?? false);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(searchTimer.current), []);
   const all = sessions?.sessions || [];

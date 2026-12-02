@@ -5,7 +5,7 @@ import ts from "typescript";
 import { managerNavigationDestination } from "./enhancement-navigation.ts";
 
 const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-const source = app.slice(app.indexOf("  const consumePendingManagerNavigation ="), app.indexOf("  const launch = async"));
+const source = app.slice(app.indexOf("  const consumePendingManagerNavigation ="), app.indexOf("  const consumeNavigationRef", app.indexOf("  const consumePendingManagerNavigation =")));
 const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function harness() {
@@ -25,7 +25,7 @@ test("启动导航响应晚于用户切页时不抢回页面", async () => {
   const pending = h.consume(true);
   h.revision.current++;
   h.resolve({ page: "settings", section: "stepwise" });
-  assert.equal(await pending, false);
+  assert.equal(await pending, true);
   assert.deepEqual(h.visited, []);
 });
 

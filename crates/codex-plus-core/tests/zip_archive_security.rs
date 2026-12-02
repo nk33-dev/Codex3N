@@ -68,3 +68,8 @@ fn zip_masks_privileged_permission_bits() {
         .permissions();
     assert_eq!(permissions.mode() & 0o7000, 0);
 }
+
+#[ctor::ctor]
+fn enter_test_sandbox() {
+    codex_plus_core::test_sandbox::enter();
+}

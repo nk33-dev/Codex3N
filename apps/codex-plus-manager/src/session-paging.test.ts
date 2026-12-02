@@ -11,8 +11,8 @@ const js = ts.transpileModule(source.slice(start, end), { compilerOptions: { tar
 function harness() {
   const requests: Array<{ request: { offset: number; query: string }; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
   const pages: number[] = [], notices: unknown[] = [], loading: boolean[] = [];
-  const revision = { current: 0 }, query = { current: "" };
-  const refresh = new Function("localSessionsRevision", "localSessionsQuery", "setLocalSessionsLoading", "call", "setLocalSessions", "isSuccessStatus", "showResultNotice", "showNotice", "stringifyError", "t", js + "return refreshLocalSessions;")(
+  const revision = { current: 0 }, query = { current: { query: "", archived: false } };
+  const refresh = new Function("localSessionsRevision", "localSessionFilter", "setLocalSessionsLoading", "call", "setLocalSessions", "isSuccessStatus", "showResultNotice", "showNotice", "stringifyError", "t", js + "return refreshLocalSessions;")(
     revision, query, (value: boolean) => loading.push(value),
     (_name: string, { request }: { request: { offset: number; query: string } }) => new Promise((resolve, reject) => requests.push({ request, resolve, reject })),
     (page: { offset: number }) => pages.push(page.offset), (status: string) => status === "ok",
@@ -24,7 +24,7 @@ const page = (offset: number, count = 1) => ({ status: "ok", offset, limit: 50, 
 
 test("会话慢响应和旧错误不能覆盖新页面", async () => {
   const app = harness();
-  const old = app.refresh(true, 0), next = app.refresh(true, 50, "历史");
+  const old = app.refresh(true, 0), next = app.refresh(true, 50, { query: "历史", archived: false });
   app.requests[1].resolve(page(50)); await next;
   app.requests[0].resolve(page(0)); await old;
   assert.deepEqual(app.pages, [50]);
@@ -39,10 +39,10 @@ test("会话慢响应和旧错误不能覆盖新页面", async () => {
 
 test("删除后空页沿同一搜索回退，离页后的响应不提交", async () => {
   const app = harness();
-  const pending = app.refresh(true, 100, "目标");
+  const pending = app.refresh(true, 100, { query: "目标", archived: false });
   app.requests[0].resolve(page(100, 0));
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(app.requests[1].request, { offset: 50, limit: 50, query: "目标" });
+  assert.deepEqual(app.requests[1].request, { offset: 50, limit: 50, query: "目标", archived: false });
   app.requests[1].resolve(page(50)); await pending;
   assert.deepEqual(app.pages, [50]);
   const stale = app.refresh(true, 0);

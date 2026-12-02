@@ -9,10 +9,10 @@
 //   node tools/i18n-verify.mjs
 
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { tourSteps } from "../apps/codex-plus-manager/src/onboarding-model.ts";
+import { TOUR_STEPS } from "../apps/codex-plus-manager/src/onboarding-model.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -20,95 +20,15 @@ const appRoot = path.join(repoRoot, "apps", "codex-plus-manager");
 const require = createRequire(path.join(appRoot, "package.json"));
 const ts = require("typescript");
 
-const SRC_FILES = [
-  "src/App.tsx",
-  "src/ConfigDoctorPanel.tsx",
-  "src/config-doctor-model.ts",
-  "src/NativeAuthControls.tsx",
-  "src/SubscriptionPolicyFields.tsx",
-  "src/prompt-tools.tsx",
-  "src/PluginMarketScreen.tsx",
-  "src/ManagementPages.tsx",
-  "src/ManagementExtra.tsx",
-  "src/ProjectSessionPage.tsx",
-  "src/SessionBackups.tsx",
-  "src/ComputerUsePage.tsx",
-  "src/ComputerUsePreview.tsx",
-  "src/CuPipWindow.tsx",
-  "src/AgentCollaborationPage.tsx",
-  "src/update-notification.ts",
-  "src/route-subtitle.ts",
-  "src/relay-profile-editing.ts",
-  "src/RemoteControlPage.tsx",
-  "src/RelayHeaderRows.tsx",
-  "src/SkillBackupUsage.tsx",
-  "src/SkillDuplicatesDrawer.tsx",
-  "src/SkillFileTimes.tsx",
-  "src/SkillInPlaceUpdateDrawer.tsx",
-  "src/SkillSourceMatchDrawer.tsx",
-  "src/SkillVersionPicker.tsx",
-  "src/skill-source-scan.ts",
-  "src/launch-status.ts",
-  "src/agent-cache.tsx",
-  "src/components/ProviderPresetSelector.tsx",
-  "src/components/providers/ProviderImportActions.tsx",
-  "src/components/providers/EnvConflictNotice.tsx",
-  "src/components/providers/RelayProfileList.tsx",
-  "src/components/ui/manager-primitives.tsx",
-  "src/screens/ClaudeSessionsScreen.tsx",
-  "src/lib/default-settings.ts",
-  "src/provider-utils.ts",
-  "src/AgentDashboard.tsx",
-  "src/AgentFocusDialog.tsx",
-  "src/AgentDisconnectDialog.tsx",
-  "src/OnboardingSetup.tsx",
-  "src/CommunityExtensionsPanel.tsx",
-  "src/CuratedPackages.tsx",
-  "src/DshPluginsPanel.tsx",
-  "src/ExtensionCard.tsx",
-  "src/ExtensionCuration.tsx",
-  "src/ExtensionManagerPanel.tsx",
-  "src/ExtensionPublishDialog.tsx",
-  "src/MyPublishedPanel.tsx",
-  "src/ProviderMetaSyncDialog.tsx",
-  "src/provider-meta-sync-model.ts",
-  "src/RequestFlow.tsx",
-  "src/cx-layout.tsx",
-  "src/extension-config-form.tsx",
-  "src/agent-focus-model.ts",
-  "src/agent-focus-store.ts",
-  "src/AppSelect.tsx",
-  "src/CommandPalette.tsx",
-  "src/GatewayAgents.tsx",
-  "src/GatewayModelMatrix.tsx",
-  "src/GatewayPage.tsx",
-  "src/GatewayProviders.tsx",
-  "src/GatewaySessions.tsx",
-  "src/GatewayUsage.tsx",
-  "src/HubOverview.tsx",
-  "src/OnboardingTour.tsx",
-  "src/ProviderExtrasDialog.tsx",
-  "src/ProviderFormDialog.tsx",
-  "src/ProviderModelsDialog.tsx",
-  "src/ProviderKeyList.tsx",
-  "src/ProviderSyncDialog.tsx",
-  "src/ProviderTestDialog.tsx",
-  "src/RelayBillingLine.tsx",
-  "src/provider-test.ts",
-  "src/history-recovery-report.ts",
-  "src/ProviderReasoningDialog.tsx",
-  "src/ProviderWindowsDialog.tsx",
-  "src/SessionAgentTabs.tsx",
-  "src/TrayPanel.tsx",
-  "src/UsageTabs.tsx",
-  "src/app-dialog.tsx",
-  "src/gateway-ui.tsx",
-  "src/vlm-test-translation.ts",
-];
+const SRC_FILES = readdirSync(path.join(appRoot, "src"), { recursive: true })
+  .filter((name) => /\.tsx?$/.test(name) && !/\.test(?:[.-]|$)|\.d\.ts$/.test(name))
+  .map((name) => "src/" + name.split(path.sep).join("/"))
+  .filter((name) => !name.endsWith("/i18n-en.ts"));
 
 // ── Collect the keys referenced by t()/tf() across the source. ──────────────
 const usedPlain = new Set();
 const usedTemplate = new Set();
+const sourceLabels = new Set();
 
 function scanFile(relPath) {
   const abs = path.join(appRoot, relPath);
@@ -116,6 +36,7 @@ function scanFile(relPath) {
   const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
   const visit = (node) => {
+    if (ts.isStringLiteralLike(node) && /\p{Script=Han}/u.test(node.text)) sourceLabels.add(node.text);
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const fn = node.expression.text;
       const arg = node.arguments[0];
@@ -157,11 +78,9 @@ function scanFile(relPath) {
 }
 
 for (const f of SRC_FILES) scanFile(f);
-for (const steps of [tourSteps(null), tourSteps("Codex"), tourSteps(null, true)]) {
-  for (const step of steps) {
-    (step.args && !step.plainTitle ? usedTemplate : usedPlain).add(step.title);
-    (step.args ? usedTemplate : usedPlain).add(step.body);
-  }
+for (const step of TOUR_STEPS) {
+  usedPlain.add(step.title);
+  usedPlain.add(step.body);
 }
 
 // 增强设置项清单的文案在管理器里以 t(item.title) 这类动态参数翻译，扫描调用点看不到，
@@ -221,7 +140,8 @@ let ok = true;
 
 function check(label, usedSet, dictSet) {
   const missing = [...usedSet].filter((k) => !dictSet.has(k));
-  const extra = [...dictSet].filter((k) => !usedSet.has(k));
+  // 有些页面在 t(value) 处才翻译列表、状态映射和预设的实际文案。
+  const extra = [...dictSet].filter((k) => !usedSet.has(k) && !sourceLabels.has(k));
   console.log(`${label}: ${usedSet.size} referenced, ${dictSet.size} translated`);
   if (missing.length) {
     ok = false;

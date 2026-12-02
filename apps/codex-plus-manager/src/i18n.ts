@@ -9,7 +9,6 @@
 // 语言通过外部 store 通知 React 原地更新；模块级标签使用 getter，保留页面和草稿。
 
 import type * as EnglishPack from "./i18n-en";
-import { appAlert } from "./app-dialog";
 
 export type Language = "zh" | "en";
 
@@ -32,7 +31,7 @@ let EN: typeof EnglishPack | null = null;
 /** 加载某个语言要用的词典（只有英文需要）；已加载时立即完成。 */
 export async function loadLanguagePack(language?: Language): Promise<void> {
   if (language === undefined) LANG = resolveInitialLanguage();
-  if ((language ?? LANG) === "en" && !EN) EN = await import("./i18n-en");
+  if ((language ?? LANG) === "en" && !EN) EN = await import("./i18n-en.ts");
 }
 
 export function subscribeLanguage(listener: () => void): () => void {
@@ -83,15 +82,18 @@ export async function setLanguage(language: Language): Promise<void> {
   if (LANG === language) return;
   await loadLanguagePack(language);
   if (LANG === language) return;
-  void writePreference(STORAGE_KEY, language).then(() => {
+  try {
+    await writePreference(STORAGE_KEY, language);
     LANG = language;
     for (const listener of listeners) listener();
-  })
-    .catch((error) => void appAlert(`保存语言失败：${String(error)}`));
+  } catch (error) {
+    const { appAlert } = await import("./app-dialog");
+    await appAlert("保存语言失败：" + String(error));
+  }
 }
 
 /** Flip between Chinese and English. */
 export function toggleLanguage(): Promise<void> {
   return setLanguage(LANG === "en" ? "zh" : "en");
 }
-import { readPreference, writePreference } from "./preferences";
+import { readPreference, writePreference } from "./preferences.ts";

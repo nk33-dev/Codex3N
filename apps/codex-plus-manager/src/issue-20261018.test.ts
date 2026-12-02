@@ -58,17 +58,17 @@ test("language switches persist preferences and notify React without reload or s
   const source = readFileSync(new URL("./i18n.ts", import.meta.url), "utf8");
   const saved = new Map(); let reloads = 0; let calls = 0;
   const exports: Record<string, any> = {};
-  const context = vm.createContext({ exports, require: (name: string) => name === "./preferences"
+  const context = vm.createContext({ exports, require: (name: string) => name === "./preferences.ts"
     ? { readPreference: (key: string) => saved.get(key), writePreference: async (key: string, value: string) => { saved.set(key, value); } }
     : ({ EN_PLAIN: { "概览": "Overview" }, EN_BACKEND: {}, EN_BACKEND_PATTERNS: [], EN_TEMPLATE: {} }),
     window: { localStorage: { getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v) }, location: { reload: () => { reloads++; } } } });
   vm.runInContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const unsubscribe = exports.subscribeLanguage(() => { calls++; });
   assert.equal(exports.t("概览"), "概览");
-  exports.setLanguage("en"); await Promise.resolve(); assert.equal(exports.t("概览"), "Overview");
-  exports.setLanguage("en"); assert.equal(calls, 1);
-  exports.setLanguage("zh"); await Promise.resolve(); assert.equal(exports.t("概览"), "概览");
-  unsubscribe(); exports.setLanguage("en"); await Promise.resolve(); assert.equal(calls, 2);
+  await exports.setLanguage("en"); assert.equal(exports.t("概览"), "Overview");
+  await exports.setLanguage("en"); assert.equal(calls, 1);
+  await exports.setLanguage("zh"); assert.equal(exports.t("概览"), "概览");
+  unsubscribe(); await exports.setLanguage("en"); assert.equal(calls, 2);
   assert.equal(reloads, 0);
   assert.deepEqual([...saved.keys()], ["codex-plus-lang"]);
   const app = readAppSource();
@@ -104,7 +104,7 @@ test("active session page receives backend search, loading state and protected p
   assert.ok(page);
   const attributes = page.attributes.getText(file);
   assert.match(attributes, /loading=\{localSessionsLoading\}/);
-  assert.match(attributes, /refreshLocalSessions\(false, offset \?\? 0, query\)/);
-  assert.match(attributes, /onDeleteProject=\{actions\.deleteProjectLocalSessions\}/);
+  assert.match(attributes, /refreshLocalSessions\(false, offset \?\? 0, filter\)/);
+  assert.match(attributes, /onDeleteProject=\{deleteProjectLocalSessions\}/);
   assert.match(attributes, /onArchiveMany=\{actions\.archiveLocalSessions\}/);
 });

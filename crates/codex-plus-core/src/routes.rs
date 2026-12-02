@@ -93,6 +93,10 @@ pub trait BridgeSettingsService: Send + Sync {
         None
     }
 
+    async fn usage_history_enabled(&self) -> anyhow::Result<bool> {
+        Ok(self.get_settings().await?.usage_history_enabled)
+    }
+
     fn codex_home_dir(&self) -> PathBuf {
         crate::relay_config::default_codex_home_dir()
     }
@@ -826,13 +830,19 @@ pub async fn handle_bridge_request(
         "/devtools/open" => ctx.runtime.open_devtools().await,
         "/manager/open" => ctx.runtime.open_manager(payload.clone()).await,
         "/manager/open-transient" => ctx.runtime.open_transient_manager(payload.clone()).await,
-        "/backend/status" => backend_status_value(
-            ctx.runtime.backend_status().await,
-            ctx.settings.get_settings().await,
-            &ctx.settings.codex_home_dir(),
-            std::env::var_os("CODEX_PLUS_MULTI_INSTANCE").as_deref()
-                == Some(std::ffi::OsStr::new("1")),
-        ),
+        "/backend/status" => {
+            let status = ctx.runtime.backend_status().await;
+            let settings = ctx.settings.get_settings().await;
+            let home = ctx.settings.codex_home_dir();
+            let is_multi_instance = std::env::var_os("CODEX_PLUS_MULTI_INSTANCE").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
+            tokio::task::spawn_blocking(move || {
+                backend_status_value(status, settings, &home, is_multi_instance)
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(std::convert::identity)
+        }
         "/codex-model-catalog" | "/codex-config-model" => ctx.runtime.codex_model_catalog().await,
         "/codex-model-test" => {
             crate::model_catalog::test_codex_model(
@@ -944,10 +954,8 @@ pub async fn handle_bridge_request(
             }
             _ => Ok(json!({"status":"unavailable","enabled":false})),
         },
-        "/usage/history" => match ctx.settings.get_settings().await {
-            Ok(settings) if settings.usage_history_enabled => {
-                ctx.data.usage_history(payload.clone()).await
-            }
+        "/usage/history" => match ctx.settings.usage_history_enabled().await {
+            Ok(true) => ctx.data.usage_history(payload.clone()).await,
             _ => {
                 ctx.data.clear_usage_history().await;
                 Ok(json!({
@@ -1231,8 +1239,16 @@ impl CoreSettingsService {
 #[async_trait]
 impl BridgeSettingsService for CoreSettingsService {
     async fn get_settings(&self) -> anyhow::Result<BackendSettings> {
-        // 注入页心跳每 5 秒取一次设置；文件没变就复用上次解析解密的结果。
-        Ok(self.store.try_load_cached()?.as_ref().clone())
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>(store.try_load_cached()?.as_ref().clone())
+        })
+        .await?
+    }
+
+    async fn usage_history_enabled(&self) -> anyhow::Result<bool> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.usage_history_enabled()).await?
     }
 
     async fn set_settings(&self, payload: Value) -> anyhow::Result<BackendSettings> {

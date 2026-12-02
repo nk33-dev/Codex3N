@@ -16017,7 +16017,6 @@ base_url = "https://example.invalid/v1"
             .unwrap();
 
         let first_page = list_local_sessions_blocking(Some(ListLocalSessionsRequest {
-            query: String::new(),
             offset: 0,
             limit: 2,
             query: String::new(),
@@ -16031,7 +16030,6 @@ base_url = "https://example.invalid/v1"
         assert_eq!(first_page.payload.total_count, 3);
 
         let second_page = list_local_sessions_blocking(Some(ListLocalSessionsRequest {
-            query: String::new(),
             offset: 2,
             limit: 2,
             query: String::new(),
@@ -16061,7 +16059,6 @@ base_url = "https://example.invalid/v1"
         }
         let first =
             tauri::async_runtime::block_on(list_local_sessions(Some(ListLocalSessionsRequest {
-                query: String::new(),
                 offset: 0,
                 limit: 0,
                 query: String::new(),
@@ -16069,7 +16066,6 @@ base_url = "https://example.invalid/v1"
                 archived: None,
             })));
         let beyond = list_local_sessions_blocking(Some(ListLocalSessionsRequest {
-            query: String::new(),
             offset: usize::MAX,
             limit: usize::MAX,
             query: String::new(),

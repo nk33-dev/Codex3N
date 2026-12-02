@@ -202,6 +202,7 @@ async fn chat_conversion_records_delivered_final_id_and_preserves_cache_knowledg
             let finish = if case == "incomplete" { "length" } else { "stop" };
             let body = format!("data: {{\"id\":\"chatcmpl-returned\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}},\"finish_reason\":\"{finish}\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n");
             let body = match case {
+                "broken" => body.trim_end_matches("data: [DONE]\n\n").to_owned(),
                 "late-usage" => format!("{body}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":999,\"completion_tokens\":30}}}}\n\n"),
                 "failed" => format!("{body}data: {{\"error\":{{\"message\":\"failed\"}}}}\n\n"),
                 _ => body,

@@ -139,6 +139,7 @@ export function SessionsView({ notify, agent: fixedAgent }: { notify: Notify; ag
     setLists(memo.lists);
   };
   const remove = async (session: AgentSessionView) => {
+    if (session.agent === "claude") return;
     const title = session.title || t("（没有标题）");
     const confirmed = await appConfirm(
       session.agent === "codex"
@@ -153,14 +154,15 @@ export function SessionsView({ notify, agent: fixedAgent }: { notify: Notify; ag
     setDeleting(key);
     try {
       const result = session.agent === "codex"
-        ? await invoke<{ status: string; message: string; undo_token?: string | null }>("delete_local_session", { request: { sessionId: session.id, title: session.title } })
+        ? await invoke<{ status: string; message: string; deletion?: { status: string; undo_token?: string | null } }>("delete_local_session", { request: { sessionId: session.id, title: session.title } })
         : await invoke<{ status: string; message: string; undo_token?: string | null }>("delete_agent_session", { agent: session.agent, id: session.id });
       // Codex 的删除结果里还有一层自己的 status（server_deleted / local_deleted），摊平后会盖掉外层的 ok。
-      const done = sessionDeleteSucceeded(result.status);
+      const deletion = "deletion" in result ? result.deletion : undefined;
+      const done = sessionDeleteSucceeded(deletion?.status ?? result.status);
       await notify(done ? t("会话已删除") : t("删除失败"), result.message, done ? "ok" : "failed");
       if (done) {
         forget(key);
-        setUndo(result.undo_token ? { title, token: result.undo_token } : null);
+        setUndo(deletion?.undo_token ? { title, token: deletion.undo_token } : null);
       }
     } catch (error) {
       await notify(t("删除失败"), String(error), "failed");
@@ -174,7 +176,7 @@ export function SessionsView({ notify, agent: fixedAgent }: { notify: Notify; ag
     setUndo(null);
     try {
       const result = await invoke<{ status: string; message: string }>("undo_delete_local_sessions", { token: current.token });
-      await notify(t("撤销删除"), result.message, result.status === "undone" ? "ok" : "failed");
+      await notify(t("撤销删除"), result.message, result.status === "ok" ? "ok" : "failed");
       await load(["codex"]);
     } catch (error) {
       await notify(t("撤销删除"), String(error), "failed");

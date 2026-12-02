@@ -66,7 +66,7 @@ pub struct ClaudeSessionStore {
 
 impl Default for ClaudeSessionStore {
     fn default() -> Self {
-        let home = directories::BaseDirs::new()
+        let home = codex_plus_core::user_dirs::BaseDirs::new()
             .map(|dirs| dirs.home_dir().to_path_buf())
             .unwrap_or_default();
         let mut desktop_roots = Vec::new();

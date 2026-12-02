@@ -10,7 +10,8 @@ type Tree = { type: string; props: Record<string, any>; children: unknown[] };
 const source = readFileSync(new URL("./ProjectSessionPage.tsx", import.meta.url), "utf8");
 const file = ts.createSourceFile("ProjectSessionPage.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const functions = file.statements.filter((node) => ts.isFunctionDeclaration(node));
-const code = ts.transpileModule(functions.map((node) => node.getText(file).replace(/^export /, "")).join("\n"), {
+const dependencies = file.statements.filter((node) => ts.isVariableStatement(node) && node.declarationList.declarations.some(decl => decl.name.getText(file) === "SEARCH_DEBOUNCE_MS"));
+const code = ts.transpileModule([...dependencies, ...functions].map((node) => node.getText(file).replace(/^export /, "")).join("\n"), {
   compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", jsxFragmentFactory: "fragment", target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -66,7 +67,7 @@ function fixture(overrides: Record<string, any> = {}) {
     useMemo: (create: () => unknown) => create(),
     Archive: "Archive", ArchiveRestore: "ArchiveRestore", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ChevronDown: "ChevronDown", Copy: "Copy", History: "History", Info: "Info",
     RefreshCw: "RefreshCw", Search: "Search", Trash2: "Trash2", Check: "Check", ManagementDrawer: "ManagementDrawer",
-    FolderInput: "FolderInput", FolderSymlink: "FolderSymlink", SessionRelocateDrawer: "SessionRelocateDrawer",
+    Loader2: "Loader2", SessionBackups: "SessionBackups", FolderInput: "FolderInput", FolderSymlink: "FolderSymlink", SessionRelocateDrawer: "SessionRelocateDrawer",
     // 骨架组件（cx-layout）与顶栏挂载点在这里只当普通节点；搜索框是 CxToolbar 的 onQuery。
     TopbarActions: "TopbarActions", CxToolbar: "CxToolbar", CxCard: "CxCard", CxEmpty: "CxEmpty", CxRow: "CxRow", CxBadge: "CxBadge", CxBanner: "CxBanner",
     // 共用的 PageButton（从 ManagementPages 以 Button 导入）：渲染成普通 button。

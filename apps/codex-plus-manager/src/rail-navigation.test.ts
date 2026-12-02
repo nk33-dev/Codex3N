@@ -56,7 +56,9 @@ function railRuntime() {
     codexPlusRailProviderId: "codex-plus-rail-provider", codexPlusRailRemoteId: "codex-plus-rail-remote",
     codexPlusRailWeixinId: "codex-plus-rail-weixin", codexPlusRailTasksId: "codex-plus-rail-tasks",
     codexPlusMenuId: "codex-plus-menu", codexPlusBackendStatus: { status: "ok" },
+    codexPlusPageClass: "codex-plus-page",
     codexPlusRailTemplateButton: () => null,
+    installCodexPlusNavPeek() {},
     createCodexPlusRailButton: ({ id }: any) => Object.assign(new FakeNode(id), { __codexPlusGeneration: 1 }),
     openCodexPlusPage() {}, openCodexPlusExtensions() {}, closeCodexPlusPageAfterNativeNavigation() {},
     openCodexPlusProviderPage() {}, openCodexPlusRemoteControlPage() {}, openCodexPlusWeixinConnectPage() {}, openCodexPlusTaskBoardPage() {},
@@ -76,6 +78,8 @@ function railRuntime() {
     extract("40-backend-settings.js", "codexPlusRailPrimaryAnchor"),
     extract("40-backend-settings.js", "codexPlusRailInsertAnchor"),
     extract("40-backend-settings.js", "codexPlusNavEntryReusable"),
+    extract("40-backend-settings.js", "codexPlusPageIcons"),
+    extract("40-backend-settings.js", "refreshCodexPlusPagePosition"),
     extract("40-backend-settings.js", "installCodexPlusRailNavigation"),
   ].join("\n"), context);
   const order = () => group.children.map((node) => node.id || node.getAttribute("data-sidebar-destination") || "home-group");
@@ -85,7 +89,7 @@ function railRuntime() {
 test("启动时只有主页和自定义，入口插在主页之后而不是图标栏顶部", () => {
   const app = railRuntime();
   assert.equal(app.context.installCodexPlusRailNavigation(), true);
-  assert.deepEqual(app.order(), ["home-group", "codex-plus-rail-nav", "codex-plus-rail-provider", "codex-plus-rail-remote", "codex-plus-rail-weixin", "codex-plus-rail-tasks", "codex-plus-rail-extensions", "builtin:customize", "more"]);
+  assert.deepEqual(app.order(), ["home-group", "codex-plus-rail-nav", "codex-plus-rail-tasks", "codex-plus-rail-extensions", "builtin:customize", "more"]);
   assert.equal(app.rail.children[0].id, "top", "不能插到 rail 顶层");
 });
 
@@ -94,7 +98,7 @@ test("自动化晚到后，下一次扫描把入口挪到它后面，重复安�
   app.context.installCodexPlusRailNavigation();
   app.group.insertBefore(new FakeNode("", "builtin:automations"), app.group.children[1]);
   app.context.installCodexPlusRailNavigation();
-  const expected = ["home-group", "builtin:automations", "codex-plus-rail-nav", "codex-plus-rail-provider", "codex-plus-rail-remote", "codex-plus-rail-weixin", "codex-plus-rail-tasks", "codex-plus-rail-extensions", "builtin:customize", "more"];
+  const expected = ["home-group", "builtin:automations", "codex-plus-rail-nav", "codex-plus-rail-tasks", "codex-plus-rail-extensions", "builtin:customize", "more"];
   assert.deepEqual(app.order(), expected);
   let moves = 0;
   const insert = app.group.insertBefore.bind(app.group);

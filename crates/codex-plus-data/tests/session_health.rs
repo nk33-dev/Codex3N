@@ -308,3 +308,8 @@ fn metadata_only_backups_do_not_turn_dead_threads_into_recoverable_threads() {
     .unwrap();
     assert_eq!(missing(dir.path()), vec![LOST]);
 }
+
+#[ctor::ctor]
+fn enter_test_sandbox() {
+    codex_plus_core::test_sandbox::enter();
+}

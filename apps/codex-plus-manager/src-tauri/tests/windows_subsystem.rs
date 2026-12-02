@@ -387,7 +387,7 @@ fn github_release_workflow_uploads_static_latest_json() {
     // 发布侧必须同时产出并上传校验和清单，客户端才能做 sha256 校验。
     assert!(workflow.contains("SHA256SUMS.txt"));
     assert!(workflow.contains("gh release upload \"$TAG\" latest.json SHA256SUMS.txt --clobber"));
-    assert!(workflow.contains("Codex3N-$version-windows-x64.zip"));
+    assert!(workflow.contains("Codex3N-$version-windows-${{ matrix.windows_arch }}.zip"));
     assert!(workflow.contains("Codex3N-${VERSION}-macos-universal.zip"));
     assert!(workflow.contains("verify-release:"));
     assert!(workflow.contains("git merge-base --is-ancestor \"$TAG_COMMIT\" origin/personal"));

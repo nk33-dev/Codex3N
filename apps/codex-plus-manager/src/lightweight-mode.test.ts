@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 
-const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("./SettingsScreens.tsx", import.meta.url), "utf8");
 const start = source.indexOf("async function confirmLightweightMode(");
 const end = source.indexOf("function GlobalSettingsScreen(", start);
 const hooks = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

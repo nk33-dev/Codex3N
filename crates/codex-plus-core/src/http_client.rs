@@ -230,6 +230,28 @@ fn resolved_proxy(profile_id: Option<&str>, url: Option<&str>) -> Option<String>
         .or_else(|| std::env::var("all_proxy").ok())
 }
 
+fn relay_proxy_target_url(relay: &crate::settings::RelayProfile) -> Option<&str> {
+    let upstream = relay.upstream_base_url.trim();
+    let base_url = if upstream.is_empty() {
+        relay.base_url.trim()
+    } else {
+        upstream
+    };
+    let scheme = base_url.split_once("://")?.0;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .then_some(base_url)
+}
+
+fn resolved_relay_proxy(
+    relay: &crate::settings::RelayProfile,
+    target_url: Option<&str>,
+) -> Option<String> {
+    crate::relay_proxy::proxy_for_relay(relay).or_else(|| match target_url {
+        Some(url) => crate::proxy::detect_system_proxy_for_relay_url(url),
+        None => crate::proxy::detect_system_proxy(),
+    })
+}
+
 pub fn proxied_client_with_timeouts(
     user_agent: &str,
     connect: std::time::Duration,
@@ -304,7 +326,7 @@ pub fn client_for_relay_url(
         if loopback {
             None
         } else {
-            crate::relay_proxy::proxy_for_relay(relay).or_else(|| resolved_proxy(None, Some(url)))
+            resolved_relay_proxy(relay, Some(url))
         },
         None,
         None,
@@ -315,7 +337,11 @@ pub fn proxied_client_for_relay(
     user_agent: &str,
     relay: &crate::settings::RelayProfile,
 ) -> anyhow::Result<reqwest::Client> {
-    client_for_relay_url(user_agent, relay, &relay.base_url)
+    client_for_relay_url(
+        user_agent,
+        relay,
+        relay_proxy_target_url(relay).unwrap_or(&relay.base_url),
+    )
 }
 
 pub fn proxied_client_for_url_with_redirect(
@@ -354,8 +380,7 @@ pub fn relay_client_with_redirect(
     if url_targets_loopback(url) {
         return build_with_relay_proxy(builder.no_proxy(), None);
     }
-    let proxy =
-        crate::relay_proxy::proxy_for_relay(relay).or_else(|| resolved_proxy(None, Some(url)));
+    let proxy = resolved_relay_proxy(relay, Some(url));
     build_with_relay_proxy(builder, proxy.as_deref())
 }
 
@@ -389,7 +414,7 @@ pub fn build_for_relay(
     } else {
         build_with_relay_proxy(
             builder,
-            crate::relay_proxy::proxy_for_relay(relay).as_deref(),
+            resolved_relay_proxy(relay, relay_proxy_target_url(relay)).as_deref(),
         )
     }
 }

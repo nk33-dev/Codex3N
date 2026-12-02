@@ -38,7 +38,7 @@ function providerSyncTargetLabel(target: ProviderSyncTargetOption): string {
   return [...labels, ...current, ...unavailable].join(" / ") || t("发现");
 }
 
-export function SessionRepairPanel({ dirty, form, providerSyncProgress, sessionIndexRepairActive, sessionIndexRepairReport, sessionIndexRepairReportError, providerSyncTargets, selectedProviderSyncTarget, onFormChange, actions }: {
+export function SessionRepairPanel({ dirty, form, providerSyncProgress, sessionIndexRepairActive, sessionIndexRepairReport, sessionIndexRepairReportError, providerSyncTargets, selectedProviderSyncTarget, onFormChange, actions, onDeleteInvalid }: {
   dirty: boolean;
   form: BackendSettings;
   providerSyncProgress: ProviderSyncProgress;
@@ -49,6 +49,7 @@ export function SessionRepairPanel({ dirty, form, providerSyncProgress, sessionI
   selectedProviderSyncTarget: string;
   onFormChange: (value: BackendSettings) => void;
   actions: Actions;
+  onDeleteInvalid?: () => Promise<void>;
 }) {
   const providerTargets = providerSyncTargets?.targets ?? [];
   const selectedProviderTarget = providerTargets.find((target) => target.id === selectedProviderSyncTarget);
@@ -176,6 +177,7 @@ export function SessionRepairPanel({ dirty, form, providerSyncProgress, sessionI
                 {sessionIndexRepairActive ? t("正在检查索引…") : t("修复会话索引")}
               </Button>
             </SettingRow>
+            {onDeleteInvalid ? <Button variant="outline" type="button" onClick={() => void onDeleteInvalid()}>{t("删除无效会话")}</Button> : null}
             <SettingsSaveActions dirty={dirty} actions={actions} />
           </div>
 

@@ -699,7 +699,14 @@ mod tests {
             .unwrap();
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
         let mut names: Vec<String> = (0..archive.len())
-            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .map(|index| {
+                archive
+                    .by_index(index)
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .into_owned()
+            })
             .filter(|name| name.starts_with("skills/alpha/") && !name.ends_with('/'))
             .collect();
         names.sort();

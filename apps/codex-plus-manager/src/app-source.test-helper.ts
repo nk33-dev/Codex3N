@@ -10,6 +10,7 @@ export const APP_SOURCE_FILES = [
   "App.tsx",
   "app-types.ts",
   "app-shared.tsx",
+  "lib/default-settings.ts",
   "routes.ts",
   "RelayEditor.tsx",
   "RequestLogScreen.tsx",

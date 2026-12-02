@@ -73,7 +73,7 @@ fn default_state_base_dir() -> PathBuf {
 }
 
 pub fn legacy_app_state_dir() -> PathBuf {
-    directories::BaseDirs::new()
+    crate::user_dirs::BaseDirs::new()
         .map(|dirs| dirs.home_dir().join(APP_STATE_DIR))
         .unwrap_or_else(|| PathBuf::from(APP_STATE_DIR))
 }

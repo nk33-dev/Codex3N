@@ -1,3 +1,22 @@
+import { CardHead, Field, Panel } from "./components/ui/manager-primitives";
+import type { CommandResult } from "./app-types";
+import type { DictationSettingsIssue } from "./dictation-settings";
+import type { PromptEnhanceSettingsIssue } from "./prompt-enhance-settings";
+import { RelayFold } from "./RelayEditor";
+import { type DictationPreset, dictationPreset, type DictationSettings, dictationSettingsIssue, applyDictationPreset } from "./dictation-settings";
+import { appAlert, appConfirm } from "./app-dialog";
+import { CardContent } from "@/components/ui/card";
+import { ENHANCEMENT_SECTION_IDS, type EnhancementTab } from "./enhancement-navigation";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Info, Save, Search } from "lucide-react";
+import { type PromptEnhanceSettings, promptEnhanceSettingsIssue, promptDetails, promptDetailLabelsEn, promptAudiences, promptAudienceLabelsEn } from "./prompt-enhance-settings";
+import { Textarea } from "@/components/ui/textarea";
+import { PromptToolsPanel } from "./prompt-tools";
+import { enhancementGroup, managerBuiltinGroups, type BuiltinExtensionCard, enhancementGroupAnchorId, withBuiltinSetting } from "./enhancement-catalog";
+import { Fragment } from "react";
+import { nativeBrowserConsent, NativeBrowserStatusView } from "./native-browser-settings";
+import type { Route } from "./routes";
 // 拓展页（用户脚本、脚本市场、内置拓展）与启动急救页。
 import { invoke } from "@tauri-apps/api/core";
 import { Blocks, Check, Download, Loader2, Palette, PowerOff, RefreshCw, RotateCcw, Settings, Sparkles, Trash2, AppWindow, Upload } from "lucide-react";
@@ -34,7 +53,7 @@ import * as AgentCx from "./cx-layout"; // cx-pages:agents：Agent 页面在函�
 import type { Actions, BackendSettings, BuiltinExtension, ScriptMarketItem, ScriptMarketResult, SettingsResult, UserScriptInventory } from "./app-types";
 import type { ManagerExtensionPage, ManagerPageConflict } from "./extension-manager-pages";
 import { isKnownRoute, localServiceRoutes, routeTitle } from "./routes";
-import { SettingsSaveActions, enhancementPlatform, ToggleVisual } from "./app-shared";
+import { clampNumber, SettingsSaveActions, enhancementPlatform, ToggleVisual } from "./app-shared";
 
 const SCRIPT_MARKET_REPOSITORY_URL = "https://github.com/BigPizzaV3/CodexPlusPlusScriptMarket";
 
@@ -42,7 +61,7 @@ const SCRIPT_MARKET_REPOSITORY_URL = "https://github.com/BigPizzaV3/CodexPlusPlu
 /// 增强总开关（关掉后 Codex 不再注入，没法在 Codex 里再打开）、总开关关掉后仍生效的独立模式补丁、
 /// 本地拓展总开关与「下次启动跳过拓展」、恢复默认皮肤。其余内置拓展的开关、语音输入与下一步建议的
 /// 服务配置都只在 Codex 里的 Codex++ 设置页里改。旧的 dreamSkin 路由也落到这一页。
-export function EnhanceScreen({
+export function StartupRescueScreen({
   dirty,
   form,
   onFormChange: applyForm,
@@ -219,51 +238,7 @@ type BooleanSettingKey = { [K in keyof BackendSettings]-?: BackendSettings[K] ex
 /// 按设置项清单渲染一个增强设置：bool 是开关卡，select 是带下拉的卡片。
 /// 受总开关控制的项在增强关闭时禁用；独立模式补丁（masterGated: false）始终可改，
 /// 并按总开关状态切换说明（descriptionWhenEnhancementsOn）。
-function EnhancementSettingControl({
-  item,
-  form,
-  onFormChange,
-  masterEnabled,
-  onToggle,
-}: {
-  item: EnhancementSettingItem;
-  form: BackendSettings;
-  onFormChange: (value: BackendSettings) => void;
-  masterEnabled: boolean;
-  /** 需要在写入前插入确认等步骤时覆盖默认写入。 */
-  onToggle?: (value: boolean) => void;
-}) {
-  const disabled = isEnhancementItemMasterGated(item) && !masterEnabled;
-  const detail = t(masterEnabled && item.descriptionWhenEnhancementsOn ? item.descriptionWhenEnhancementsOn : item.description);
-  if (item.control === "select") {
-    const key = item.key as keyof BackendSettings;
-    return (
-      <div className={`feature-toggle ${disabled ? "disabled" : ""}`}>
-        <span>
-          <strong>{t(item.title)}</strong>
-          <small title={detail}>{detail}</small>
-        </span>
-        <AppSelect<string>
-          ariaLabel={t(item.title)}
-          value={String(form[key] ?? "")}
-          disabled={disabled}
-          onChange={(value) => onFormChange({ ...form, [key]: value })}
-          options={(item.options ?? []).map((option) => ({ value: option.value, label: t(option.label) }))}
-        />
-      </div>
-    );
-  }
-  const key = item.key as BooleanSettingKey;
-  return (
-    <FeatureToggle
-      title={t(item.title)}
-      detail={detail}
-      checked={form[key]}
-      disabled={disabled}
-      onChange={onToggle ?? ((value) => onFormChange({ ...form, [key]: value }))}
-    />
-  );
-}
+
 
 export function UserScriptsScreen({ host, onHostChange, settings, market, onOpenRescue, onOpenPluginMarket, onOpenClaude, actions, managerPages = [], managerPageConflicts = {} }: {
   /** 万物皆拓展按 Agent 拆开后宿主跟着页面走（Codex / Claude Desktop 各一页）；传了 onHostChange 才在页内显示切换。 */
@@ -601,7 +576,7 @@ function FeatureToggle({
   onChange,
 }: {
   title: string;
-  detail: string;
+  detail?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (value: boolean) => void;
@@ -609,7 +584,7 @@ function FeatureToggle({
   const { CxBadge } = AgentCx;
   // 「（实验）」从标题里拿出来做成小标签；说明里写了要重启 Codex 的，标题旁加「需重启」。
   const experimental = EXPERIMENTAL_TITLE.test(title);
-  const needsRestart = RESTART_HINT.test(detail);
+  const needsRestart = RESTART_HINT.test(detail ?? "");
   return (
     <label className={`feature-toggle ${disabled ? "disabled" : ""}`}>
       <input
@@ -992,4 +967,945 @@ function ScriptRow({ host, script, globalEnabled, pageStatus, actions, managerPa
     ) : null}
     </>
   );
+}
+
+
+type DictationLocalModelState = {
+  phase: string;
+  modelReady: boolean;
+  completedBytes?: number;
+  totalBytes: number;
+  message?: string;
+};
+
+type GlobalDictationHotkeyState = {
+  enabled: boolean;
+  hotkey: string;
+};
+
+function hotkeyStateFrom(result: Partial<GlobalDictationHotkeyState> | null | undefined): GlobalDictationHotkeyState | null {
+  if (!result || typeof result.hotkey !== "string") return null;
+  return { enabled: result.enabled === true, hotkey: result.hotkey };
+}
+
+function DictationSettingsPanel({ form, onFormChange }: {
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+}) {
+  const [dictationPresetSelection, setDictationPresetSelection] = useState<DictationPreset>(() => dictationPreset(form.dictation));
+  useEffect(() => setDictationPresetSelection(dictationPreset(form.dictation)), [form.dictation.baseUrl]);
+  const [localModelState, setLocalModelState] = useState<DictationLocalModelState | null>(null);
+  const [localModelDownloading, setLocalModelDownloading] = useState(false);
+  const [localModelError, setLocalModelError] = useState("");
+  const localModelBusy = localModelDownloading || localModelState?.phase === "downloading";
+  const [globalHotkey, setGlobalHotkey] = useState<GlobalDictationHotkeyState>({ enabled: false, hotkey: "Ctrl+Shift+Space" });
+  const [globalHotkeyBusy, setGlobalHotkeyBusy] = useState(false);
+  useEffect(() => {
+    void invoke<CommandResult<GlobalDictationHotkeyState>>("load_global_dictation_hotkey")
+      .then((result) => { const next = hotkeyStateFrom(result); if (next) setGlobalHotkey(next); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (form.dictation.provider !== "sensevoice") return;
+    let active = true;
+    const refresh = () => invoke<DictationLocalModelState>("dictation_local_model_status")
+      .then((state) => { if (active) { setLocalModelState(state); } })
+      .catch(() => { if (active) setLocalModelError(t("无法读取本地模型状态，请重试。")); });
+    void refresh();
+    // 只有下载进度需要每秒刷新；空闲时慢速兜底，窗口隐藏时不读。
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, localModelBusy ? 1000 : 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [form.dictation.provider, localModelBusy]);
+  const downloadLocalModel = async () => {
+    setLocalModelDownloading(true);
+    setLocalModelError("");
+    try {
+      const result = await invoke<CommandResult<DictationLocalModelState>>("download_dictation_local_model");
+      if (result.status !== "ok") setLocalModelError(result.message);
+      else setLocalModelState(result);
+    } catch {
+      setLocalModelError(t("本地模型下载失败，请重试。"));
+    } finally {
+      setLocalModelDownloading(false);
+    }
+  };
+  const downloading = localModelBusy;
+  const saveGlobalHotkey = async () => {
+    setGlobalHotkeyBusy(true);
+    try {
+      const result = await invoke<CommandResult<GlobalDictationHotkeyState>>("set_global_dictation_hotkey", globalHotkey);
+      const next = hotkeyStateFrom(result);
+      if (next) setGlobalHotkey(next);
+      await appAlert(result.message, { title: t("全局听写快捷键") });
+    } catch (error) {
+      await appAlert(String(error), { title: t("全局听写快捷键") });
+    } finally {
+      setGlobalHotkeyBusy(false);
+    }
+  };
+  const updateDictation = (patch: Partial<DictationSettings>) => onFormChange({
+    ...form,
+    dictation: { ...form.dictation, ...patch },
+  });
+  const dictationIssue = dictationSettingsValidationMessage(dictationSettingsIssue(form.dictation));
+  return (
+    <Panel className="enhance-service-panel">
+      <CardHead title={t("语音输入")} detail={t("独立的语音转文字服务，与代码模型和供应商配置无关。")} />
+      <CardContent className="settings-content">
+        <div className="settings-block enhance-service-block" id={ENHANCEMENT_SECTION_IDS.dictation}>
+          <FeatureToggle
+            title={t("启用语音输入")}
+            detail={t("停止录音后，可将转写文字插入或发送到当前会话。")}
+            disabled={!form.enhancementsEnabled}
+            checked={form.dictation.enabled}
+            onChange={(enabled) => updateDictation({ enabled })}
+          />
+          <label className="switch-row compact">
+            <input
+              checked={globalHotkey.enabled}
+              disabled={globalHotkeyBusy || !form.enhancementsEnabled}
+              onChange={(event) => { const enabled = event.currentTarget.checked; setGlobalHotkey((current) => ({ ...current, enabled })); }}
+              type="checkbox"
+            />
+            <span><strong>{t("全局听写热键")}</strong><small>{t("Windows 首版：按一次开始录音，再按一次停止并插入文字。")}</small></span>
+            <ToggleVisual />
+          </label>
+          <div className="form-row">
+            <Field label={t("全局热键") }>
+              <Input value={globalHotkey.hotkey} onChange={(event) => { const hotkey = event.currentTarget.value; setGlobalHotkey((current) => ({ ...current, hotkey })); }} placeholder="Ctrl+Shift+Space" />
+            </Field>
+            <Button disabled={globalHotkeyBusy} onClick={() => void saveGlobalHotkey()} type="button" variant="secondary">{t("保存全局热键")}</Button>
+          </div>
+          <p className="field-hint">{t("热键冲突会在保存时明确报告；macOS 首版暂不注册系统级热键。")}</p>
+          <div className="form-row">
+            <Field label={t("语音服务预设")}>
+              <AppSelect
+                value={dictationPresetSelection}
+                onChange={(value) => {
+                  setDictationPresetSelection(value);
+                  onFormChange({ ...form, dictation: applyDictationPreset(form.dictation, value) });
+                }}
+                options={[
+                  { value: "sensevoice", label: t("本地 SenseVoice（离线）") },
+                  { value: "groq", label: "Groq" },
+                  { value: "openai", label: t("OpenAI 兼容") },
+                  { value: "local", label: t("本地服务") },
+                  { value: "custom", label: t("自定义") },
+                ]}
+              />
+            </Field>
+            <Field label={t("语音模型")}>
+              <Input
+                value={form.dictation.model}
+                onChange={(event) => updateDictation({ model: event.currentTarget.value })}
+                placeholder="whisper-large-v3-turbo"
+                spellCheck={false}
+              />
+            </Field>
+          </div>
+          {form.dictation.provider === "sensevoice" ? <>
+            <p className="field-hint">{t("SenseVoiceSmall 在本机 CPU 上运行。请手动下载约 229 MiB 模型，下载并校验完成后才可录音转写；音频不会离开本机。")}</p>
+            <div className="form-row">
+              <Button type="button" disabled={downloading} onClick={() => { void downloadLocalModel(); }}>
+                <Download className="h-4 w-4" />
+                {downloading ? t("正在下载并校验…") : localModelState?.modelReady ? t("校验或重新下载模型") : t("下载本地模型")}
+              </Button>
+              <span className="field-hint" role="status">
+                {downloading
+                  ? `${Math.min(100, Math.floor((localModelState?.completedBytes || 0) / (localModelState?.totalBytes || 239549735) * 100))}%`
+                  : localModelState?.modelReady ? t("本地模型已下载") : t("本地模型尚未下载")}
+              </span>
+            </div>
+            {localModelError || localModelState?.phase === "failed" ? <p className="field-hint" role="alert">{localModelError || localModelState?.message}</p> : null}
+          </> : <>
+            <Field label="Base URL">
+              <Input
+                value={form.dictation.baseUrl}
+                onChange={(event) => updateDictation({ baseUrl: event.currentTarget.value })}
+                placeholder="https://api.groq.com/openai/v1"
+                spellCheck={false}
+              />
+            </Field>
+            <p className="field-hint">{t("填写服务的 API 基础地址，转写请求会发送到 /audio/transcriptions。可修改预设地址和模型。")}</p>
+            <Field label="API Key">
+              <Input
+                type="password"
+                autoComplete="off"
+                value={form.dictation.apiKey}
+                onChange={(event) => updateDictation({ apiKey: event.currentTarget.value })}
+              />
+            </Field>
+            <p className="field-hint">{t("可填写 API Key 或环境变量名称。本地服务不要求认证时可留空。")}</p>
+          </>}
+          <details className="stepwise-advanced enhance-service-advanced">
+            <summary>{t("高级参数")}</summary>
+            <Field label={t("API Key 环境变量")}>
+              <Input
+                value={form.dictation.apiKeyEnv}
+                onChange={(event) => updateDictation({ apiKeyEnv: event.currentTarget.value })}
+                placeholder="GROQ_API_KEY"
+                spellCheck={false}
+              />
+            </Field>
+            <div className="form-row">
+              <Field label={t("语音语言")}>
+                <Input
+                  value={form.dictation.language}
+                  onChange={(event) => updateDictation({ language: event.currentTarget.value })}
+                  placeholder={t("留空自动识别，例如 zh 或 en")}
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label={t("转写超时（秒）")}>
+                <Input
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={form.dictation.timeoutSeconds}
+                  onChange={(event) => updateDictation({ timeoutSeconds: clampNumber(Number(event.currentTarget.value), 1, 600) })}
+                />
+              </Field>
+            </div>
+          </details>
+          {dictationIssue ? <p className="field-hint" role="alert">{dictationIssue}</p> : null}
+          <div className="hint-line enhance-service-note">
+            <Info className="h-4 w-4" />
+            <span>{form.dictation.provider === "sensevoice"
+              ? t("下载模型并保存配置后，可在 Codex 输入框录音，停止后在本机转写并插入文字。")
+              : t("开启后 Codex 输入框底部会显示麦克风图标，停止录音后可插入或发送文字。录音会发送到上面填写的服务地址，无需重启。")}</span>
+          </div>
+        </div>
+      </CardContent>
+    </Panel>
+  );
+}
+
+function PromptEnhanceSettingsPanel({ form, onFormChange }: {
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+}) {
+  const updatePromptEnhance = (patch: Partial<PromptEnhanceSettings>) => onFormChange({
+    ...form,
+    promptEnhance: { ...form.promptEnhance, ...patch },
+  });
+  const issue = promptEnhanceSettingsValidationMessage(promptEnhanceSettingsIssue(form.promptEnhance));
+  const [ruleError, setRuleError] = useState("");
+  const fillDefaultRule = async (mode: "rewrite" | "grill" = "rewrite") => {
+    setRuleError("");
+    try {
+      const rule = await invoke<string>(mode === "grill" ? "prompt_enhance_default_grill_system_prompt" : "prompt_enhance_default_system_prompt");
+      updatePromptEnhance(mode === "grill" ? { grillSystemPrompt: rule } : { systemPrompt: rule });
+    } catch {
+      setRuleError(t("读取内置规则失败，请重试。"));
+    }
+  };
+  const modesEnabled = form.promptEnhance.rewriteEnabled || form.promptEnhance.grillEnabled;
+  const effectiveDefault = form.promptEnhance.defaultMode === "grill" && form.promptEnhance.grillEnabled
+    ? "grill" : form.promptEnhance.rewriteEnabled ? "rewrite" : "grill";
+  return (
+    <>
+    <Panel className="enhance-service-panel">
+      <CardHead title={t("提示词增强")} />
+      <CardContent className="settings-content">
+        <div className="settings-block enhance-service-block" id={ENHANCEMENT_SECTION_IDS.promptEnhance}>
+          <FeatureToggle
+            title={t("启用提示词增强")}
+            detail={t("在输入框旁显示入口")}
+            disabled={!form.enhancementsEnabled}
+            checked={form.promptEnhance.enabled}
+            onChange={(enabled) => updatePromptEnhance({ enabled })}
+          />
+          <FeatureToggle title={t("增强提示词")} detail={t("整理草稿")}
+            disabled={!form.enhancementsEnabled} checked={form.promptEnhance.rewriteEnabled}
+            onChange={(rewriteEnabled) => updatePromptEnhance({ rewriteEnabled })} />
+          <FeatureToggle title={t("需求对齐")} detail={t("确认需求后生成提示词")}
+            disabled={!form.enhancementsEnabled} checked={form.promptEnhance.grillEnabled}
+            onChange={(grillEnabled) => updatePromptEnhance({ grillEnabled })} />
+          <FeatureToggle title={t("常用提示词")} detail={t("在输入框旁显示收藏入口")}
+            disabled={!form.enhancementsEnabled} checked={form.promptEnhance.favoritesEnabled}
+            onChange={(favoritesEnabled) => updatePromptEnhance({ favoritesEnabled })} />
+          <Field label={t("默认模式")}>
+            <AppSelect value={effectiveDefault} disabled={!modesEnabled}
+              onChange={(value) => updatePromptEnhance({ defaultMode: value === "grill" ? "grill" : "rewrite" })}
+              options={[{ value: "rewrite", label: t("增强提示词"), disabled: !form.promptEnhance.rewriteEnabled }, { value: "grill", label: t("需求对齐"), disabled: !form.promptEnhance.grillEnabled }]} />
+          </Field>
+          <Field label={t("增强深度")}>
+            <AppSelect value={form.promptEnhance.detail}
+              onChange={(value) => updatePromptEnhance({ detail: value as PromptEnhanceSettings["detail"] })}
+              options={promptDetails.map((item, index) => ({ value: item.value, label: getLanguage() === "en" ? promptDetailLabelsEn[index] : item.label }))} />
+            {getLanguage() === "zh" && <p className="field-hint">{promptDetails.find(item => item.value === form.promptEnhance.detail)?.description}</p>}
+          </Field>
+          <Field label={t("受众画像")}>
+            <AppSelect value={form.promptEnhance.audience}
+              onChange={(value) => updatePromptEnhance({ audience: value as PromptEnhanceSettings["audience"] })}
+              options={promptAudiences.map((item, index) => ({ value: item.value, label: getLanguage() === "en" ? promptAudienceLabelsEn[index] : item.label }))} />
+            {getLanguage() === "zh" && <p className="field-hint">{promptAudiences.find(item => item.value === form.promptEnhance.audience)?.description}</p>}
+          </Field>
+          <FeatureToggle title={t("附带项目上下文")}
+            detail={t("所选内容会发送给模型")}
+            disabled={!form.enhancementsEnabled || !modesEnabled}
+            checked={form.promptEnhance.context.enabled}
+            onChange={(enabled) => updatePromptEnhance({ context: { ...form.promptEnhance.context, enabled } })} />
+          <RelayFold
+            title={t("项目内容")}
+            sectionId="prompt-enhance-context"
+            className="prompt-context-fold"
+            bodyClassName="prompt-context-body"
+          >
+            <FeatureToggle title={t("项目名与分支")}
+              disabled={!form.enhancementsEnabled || !modesEnabled || !form.promptEnhance.context.enabled}
+              checked={form.promptEnhance.context.project}
+              onChange={(project) => updatePromptEnhance({ context: { ...form.promptEnhance.context, project } })} />
+            <FeatureToggle title={t("项目说明")} detail={t("读取根目录 AGENTS.md、CLAUDE.md，没有时读取 README 开头。")}
+              disabled={!form.enhancementsEnabled || !modesEnabled || !form.promptEnhance.context.enabled}
+              checked={form.promptEnhance.context.instructions}
+              onChange={(instructions) => updatePromptEnhance({ context: { ...form.promptEnhance.context, instructions } })} />
+            <FeatureToggle title={t("两层目录结构")} detail={t("最多两层，忽略依赖与构建目录。")}
+              disabled={!form.enhancementsEnabled || !modesEnabled || !form.promptEnhance.context.enabled}
+              checked={form.promptEnhance.context.directory}
+              onChange={(directory) => updatePromptEnhance({ context: { ...form.promptEnhance.context, directory } })} />
+            <FeatureToggle title={t("主要清单文件")} detail={t("Cargo.toml、package.json 等")}
+              disabled={!form.enhancementsEnabled || !modesEnabled || !form.promptEnhance.context.enabled}
+              checked={form.promptEnhance.context.manifests}
+              onChange={(manifests) => updatePromptEnhance({ context: { ...form.promptEnhance.context, manifests } })} />
+          </RelayFold>
+          <FeatureToggle
+            title={t("使用下一步建议的连接")}
+            detail={t("关闭后单独配置模型服务")}
+            disabled={!form.enhancementsEnabled}
+            checked={form.promptEnhance.useStepwiseConnection}
+            onChange={(useStepwiseConnection) => updatePromptEnhance({ useStepwiseConnection })}
+          />
+          {form.promptEnhance.useStepwiseConnection ? null : <>
+            <div className="form-row">
+              <Field label="Base URL">
+                <Input
+                  value={form.promptEnhance.baseUrl}
+                  onChange={(event) => updatePromptEnhance({ baseUrl: event.currentTarget.value })}
+                  placeholder="https://api.example.com/v1"
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label="Model">
+                <Input
+                  value={form.promptEnhance.model}
+                  onChange={(event) => updatePromptEnhance({ model: event.currentTarget.value })}
+                  placeholder={t("例如 gpt-5.4-mini")}
+                  spellCheck={false}
+                />
+              </Field>
+            </div>
+            <div className="form-row">
+              <Field label={t("协议")}>
+                <AppSelect
+                  value={form.promptEnhance.protocol}
+                  onChange={(protocol) => updatePromptEnhance({ protocol })}
+                  options={[
+                    { value: "auto", label: t("自动兼容") },
+                    { value: "chat_completions", label: "Chat Completions" },
+                    { value: "responses", label: "Responses API" },
+                    { value: "anthropic_messages", label: "Anthropic Messages" },
+                  ]}
+                />
+              </Field>
+              <Field label="API Key">
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={form.promptEnhance.apiKey}
+                  onChange={(event) => updatePromptEnhance({ apiKey: event.currentTarget.value })}
+                />
+              </Field>
+            </div>
+            <Field label={t("API Key 环境变量")}>
+              <Input
+                value={form.promptEnhance.apiKeyEnv}
+                onChange={(event) => updatePromptEnhance({ apiKeyEnv: event.currentTarget.value })}
+                placeholder="OPENAI_API_KEY"
+                spellCheck={false}
+              />
+            </Field>
+          </>}
+          <details className="stepwise-advanced enhance-service-advanced">
+            <summary>{t("高级参数")}</summary>
+            <Field label={t("优化规则")}>
+              <Textarea
+                value={form.promptEnhance.systemPrompt}
+                onChange={(event) => updatePromptEnhance({ systemPrompt: event.currentTarget.value })}
+                placeholder={t("留空使用内置规则")}
+                rows={5}
+              />
+            </Field>
+            <div className="form-row">
+              <Button type="button" variant="outline" onClick={() => void fillDefaultRule()}>{t("填入内置规则")}</Button>
+              <Button type="button" variant="outline" disabled={!form.promptEnhance.systemPrompt} onClick={() => updatePromptEnhance({ systemPrompt: "" })}>{t("恢复内置规则")}</Button>
+            </div>
+            {ruleError ? <p className="field-hint" role="alert">{ruleError}</p> : null}
+            <Field label={t("提问规则")}>
+              <Textarea value={form.promptEnhance.grillSystemPrompt}
+                onChange={(event) => updatePromptEnhance({ grillSystemPrompt: event.currentTarget.value })}
+                placeholder={t("留空使用内置规则")}
+                rows={5} />
+            </Field>
+            <div className="form-row">
+              <Button type="button" variant="outline" onClick={() => void fillDefaultRule("grill")}>{t("填入内置规则")}</Button>
+              <Button type="button" variant="outline" disabled={!form.promptEnhance.grillSystemPrompt}
+                onClick={() => updatePromptEnhance({ grillSystemPrompt: "" })}>{t("恢复内置规则")}</Button>
+            </div>
+            <Field label={t("超时（秒）")}>
+              <Input
+                type="number"
+                min={5}
+                max={300}
+                value={form.promptEnhance.timeoutSeconds}
+                onChange={(event) => updatePromptEnhance({ timeoutSeconds: clampNumber(Number(event.currentTarget.value), 5, 300) })}
+              />
+            </Field>
+          </details>
+          {issue ? <p className="field-hint" role="alert">{issue}</p> : null}
+          <div className="hint-line enhance-service-note">
+            <Info className="h-4 w-4" />
+            <span>{t("草稿里的 @文件、技能引用写回后会保留；生成期间改过草稿时只能插入到末尾或复制。保存后无需重启 Codex。")}</span>
+          </div>
+        </div>
+      </CardContent>
+    </Panel>
+    <PromptToolsPanel />
+    </>
+  );
+}
+
+function StepwiseSettingsPanel({ form, onFormChange, actions }: {
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+  actions: Actions;
+}) {
+  const group = enhancementGroup("stepwise");
+  return (
+    <Panel className="enhance-service-panel">
+      <CardHead title={t(group.title)} detail={t(group.description ?? "")} />
+      <CardContent className="settings-content">
+        <div className="settings-block stepwise-settings-block" id={ENHANCEMENT_SECTION_IDS.stepwise}>
+          {/* 「下一步建议」「回答大纲」的开关与「建议直接发送」在「内置拓展」标签的卡片里，这里只放共用的连接设置。 */}
+          <div className="stepwise-settings-section">{t("连接")}</div>
+          <div className="form-row">
+            <Field label="Base URL">
+              <Input
+                value={form.codexAppStepwiseBaseUrl}
+                onChange={(event) => onFormChange({ ...form, codexAppStepwiseBaseUrl: event.currentTarget.value })}
+                placeholder="https://api.example.com/v1"
+              />
+            </Field>
+            <Field label="Model">
+              <Input
+                value={form.codexAppStepwiseModel}
+                onChange={(event) => onFormChange({ ...form, codexAppStepwiseModel: event.currentTarget.value })}
+                placeholder={t("例如 gpt-5.4-mini")}
+              />
+            </Field>
+          </div>
+          <div className="form-row">
+            <Field label={t("协议")}>
+              <AppSelect
+                value={form.codexAppStepwiseProtocol}
+                onChange={(value) => onFormChange({ ...form, codexAppStepwiseProtocol: value })}
+                options={[
+                  { value: "auto", label: t("自动兼容") },
+                  { value: "chat_completions", label: "Chat Completions" },
+                  { value: "responses", label: "Responses API" },
+                  { value: "anthropic_messages", label: "Anthropic Messages" },
+                ]}
+              />
+            </Field>
+            <Field label={t("模式")}>
+              <AppSelect
+                value={form.codexAppStepwiseGenerationMode}
+                onChange={(value) => onFormChange({ ...form, codexAppStepwiseGenerationMode: value })}
+                options={[
+                  { value: "auto", label: t("自动生成") },
+                  { value: "manual", label: t("手动刷新") },
+                ]}
+              />
+            </Field>
+          </div>
+          <Field label="API Key">
+            <Input
+              type="password"
+              value={form.codexAppStepwiseApiKey}
+              onChange={(event) => onFormChange({ ...form, codexAppStepwiseApiKey: event.currentTarget.value })}
+            />
+          </Field>
+          <details className="stepwise-advanced">
+            <summary>{t("高级参数")}</summary>
+            <div className="form-row">
+              <Field label={t("API Key 环境变量")}>
+                <Input
+                  value={form.codexAppStepwiseApiKeyEnv}
+                  onChange={(event) => onFormChange({ ...form, codexAppStepwiseApiKeyEnv: event.currentTarget.value })}
+                />
+              </Field>
+              <Field label={t("最多建议数")}>
+                <Input
+                  max={6}
+                  min={0}
+                  type="number"
+                  value={form.codexAppStepwiseMaxItems}
+                  onChange={(event) =>
+                    onFormChange({ ...form, codexAppStepwiseMaxItems: clampNumber(Number(event.currentTarget.value), 0, 6) })
+                  }
+                />
+              </Field>
+            </div>
+            <div className="form-row">
+              <Field label={t("超时毫秒")}>
+                <Input
+                  min={1000}
+                  type="number"
+                  value={form.codexAppStepwiseTimeoutMs}
+                  onChange={(event) =>
+                    onFormChange({ ...form, codexAppStepwiseTimeoutMs: clampNumber(Number(event.currentTarget.value), 1000, 60000) })
+                  }
+                />
+              </Field>
+              <Field label={t("最大输入字符")}>
+                <Input
+                  min={1000}
+                  type="number"
+                  value={form.codexAppStepwiseMaxInputChars}
+                  onChange={(event) =>
+                    onFormChange({ ...form, codexAppStepwiseMaxInputChars: clampNumber(Number(event.currentTarget.value), 1000, 24000) })
+                  }
+                />
+              </Field>
+            </div>
+            <Field label={t("最大输出 tokens")}>
+              <Input
+                min={100}
+                type="number"
+                value={form.codexAppStepwiseMaxOutputTokens}
+                onChange={(event) =>
+                  onFormChange({ ...form, codexAppStepwiseMaxOutputTokens: clampNumber(Number(event.currentTarget.value), 100, 4000) })
+                }
+              />
+            </Field>
+          </details>
+          <div className="toolbar stepwise-settings-actions">
+            <Button variant="secondary" onClick={() => void actions.testStepwiseSettings(form)}>{t("测试连接")}</Button>
+          </div>
+        </div>
+      </CardContent>
+    </Panel>
+  );
+}
+
+export function EnhanceScreen({
+  dirty,
+  activeTab,
+  onTabChange,
+  form,
+  onFormChange: applyForm,
+  builtins,
+  onNavigate,
+  actions,
+}: {
+  dirty: boolean;
+  activeTab: EnhancementTab;
+  onTabChange: (tab: EnhancementTab) => void;
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+  /** 后台给的内置拓展现状（顶替、没有设置字段的启停）。 */
+  builtins: BuiltinExtension[];
+  onNavigate: (route: Route) => void;
+  actions: Actions;
+}) {
+  const { CxBanner, CxCard, CxEmpty, CxToolbar } = AgentCx;
+  // 说明里写了要重启 Codex 的开关：改动时记下改之前的值，页面顶部汇总成一条「重启 Codex 生效」，不再逐项提醒。
+  const restartItems = useMemo(() => [...managerBuiltinGroups(), managerStandaloneGroup()]
+    .flatMap((group) => managerBuiltinCards(group.id, enhancementPlatform))
+    .flatMap((card) => [
+      ...(card.item ? [{ key: card.item.key, title: card.item.title, description: card.item.description }]
+        : card.entry?.setting ? [{ key: card.entry.setting, title: card.entry.title, description: card.entry.description }] : []),
+      ...card.params.map((param) => ({ key: param.key, title: param.title, description: param.description })),
+    ])
+    .filter((item) => RESTART_HINT.test(t(item.description))), []);
+  const restartOriginal = useRef(new Map<string, unknown>());
+  const [restartBusy, setRestartBusy] = useState(false);
+  const onFormChange = (next: BackendSettings) => {
+    for (const item of restartItems) {
+      const before = builtinSettingValue(form, item.key);
+      if (before !== builtinSettingValue(next, item.key) && !restartOriginal.current.has(item.key)) restartOriginal.current.set(item.key, before);
+    }
+    applyForm(next);
+  };
+  const restartPending = restartItems.filter((item) => restartOriginal.current.has(item.key)
+    && restartOriginal.current.get(item.key) !== builtinSettingValue(form, item.key));
+  const [, setRestartDismissed] = useState(0);
+  const clearRestartPending = () => { restartOriginal.current.clear(); setRestartDismissed((value) => value + 1); };
+  const setEnhanceFlag = (key: keyof BackendSettings, value: boolean) => onFormChange({ ...form, [key]: value });
+  const masterEnabled = form.enhancementsEnabled;
+  const masterItem = enhancementItem("enhancementsEnabled");
+  // 搜索只过滤「内置拓展」页签里的开关：按标题、说明（含子选项）匹配，中英文都认。
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const cardMatches = (card: BuiltinExtensionCard) => !needle || [
+    card.item?.title, card.item?.description, card.entry?.title, card.entry?.description,
+    ...card.params.flatMap((param) => [param.title, param.description]),
+  ].filter((text): text is string => Boolean(text)).some((text) => text.toLowerCase().includes(needle) || t(text).toLowerCase().includes(needle));
+  const groupHidden = (groupId: string) => Boolean(needle) && !managerBuiltinCards(groupId, enhancementPlatform).some(cardMatches);
+  const noMatches = Boolean(needle) && [...managerBuiltinGroups(), managerStandaloneGroup()].every((group) => groupHidden(group.id));
+  // 开关的标题、说明、分组都来自设置项清单；这里只保留一处定制：
+  // Windows 原生浏览器兼容开启前要确认，并在开关后面跟一块补丁状态。
+  const renderSetting = (item: EnhancementSettingItem) => {
+    if (item.key === "codexAppNativeBrowserRequireIdentification") {
+      return (
+        <Fragment key={item.key}>
+          <EnhancementSettingControl
+            item={item}
+            form={form}
+            onFormChange={onFormChange}
+            masterEnabled={masterEnabled}
+            onToggle={(value) => void (async () => {
+              if (value && !(await appConfirm(nativeBrowserConsent, { title: t(item.title), confirmText: t("开启") }))) return;
+              setEnhanceFlag("codexAppNativeBrowserRequireIdentification", value);
+            })()}
+          />
+          <NativeBrowserStatusView />
+        </Fragment>
+      );
+    }
+    return <EnhancementSettingControl key={item.key} item={item} form={form} onFormChange={onFormChange} masterEnabled={masterEnabled} />;
+  };
+  const builtinStates = new Map(builtins.map((builtin) => [builtin.id, builtin]));
+  // 有单独配置页的内置拓展：行上给「设置」入口。
+  const openBuiltinSettings = (target: BuiltinSettingsTarget) => {
+    if (target.tab) onTabChange(target.tab);
+    else if (target.route) onNavigate(target.route);
+  };
+  const renderBuiltin = (card: BuiltinExtensionCard) => (cardMatches(card) ? (
+    <BuiltinExtensionCardView
+      key={card.id}
+      card={card}
+      form={form}
+      onFormChange={onFormChange}
+      masterEnabled={masterEnabled}
+      state={builtinStates.get(card.id)}
+      renderSetting={renderSetting}
+      onOpenSettings={openBuiltinSettings}
+      actions={actions}
+    />
+  ) : null);
+  const tabs: Array<{ value: EnhancementTab; label: string }> = [
+    { value: "general", label: t("内置拓展") },
+    { value: "dictation", label: t("语音输入") },
+    { value: "promptEnhance", label: t("提示词增强") },
+    { value: "stepwise", label: t(enhancementGroup("stepwise").title) },
+  ];
+  const selectTab = (tab: EnhancementTab) => {
+    onTabChange(tab);
+    document.getElementById("enhance-page-controls")?.scrollIntoView({ block: "start" });
+  };
+  // 分组按清单顺序列出，独立模式排最后；锚点 id 由清单分组 id 生成，保持稳定（深链滚到这里）。
+  const generalSections = [...managerBuiltinGroups(), managerStandaloneGroup()]
+    .map((group) => ({ id: enhancementGroupAnchorId(group), label: t(group.title) }));
+  // 精简版式：一行工具条 = 三个页签（胶囊）+ 搜索（只在内置拓展页签）+ 总开关；不再单独占两行卡片。
+  return (
+    <div className="settings-page enhance-page sectioned-page cx-enhance-page">
+      <TopbarActions>
+        <div className="enhance-save-actions">
+          <span role="status">{dirty ? t("有未保存的修改") : t("已保存")}</span>
+          <Button disabled={!dirty || actions.settingsSaving} onClick={() => void actions.saveSettings()}><Save className="h-4 w-4" />{t("保存设置")}</Button>
+        </div>
+      </TopbarActions>
+      <div className="cx-enhance-bar" id="enhance-page-controls">
+        <div className="enhance-tabs tp-tabs cx-pills" role="tablist" aria-label={t("Codex增强")} aria-orientation="horizontal">
+          {tabs.map((tab, index) => (
+            <button
+              key={tab.value}
+              id={`enhance-tab-${tab.value}`}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.value}
+              data-active={activeTab === tab.value}
+              aria-controls={`enhance-pane-${tab.value}`}
+              tabIndex={activeTab === tab.value ? 0 : -1}
+              onClick={() => selectTab(tab.value)}
+              onKeyDown={(event) => {
+                const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+                const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+                const nextIndex = forward ? (index + 1) % tabs.length
+                  : backward ? (index + tabs.length - 1) % tabs.length
+                    : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
+                if (nextIndex === null) return;
+                event.preventDefault();
+                const nextTab = tabs[nextIndex].value;
+                selectTab(nextTab);
+                document.getElementById(`enhance-tab-${nextTab}`)?.focus();
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {activeTab === "general" ? (
+          <label className="cx-search cx-enhance-search">
+            <Search aria-hidden="true" />
+            <input aria-label={t("搜索增强功能")} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("搜索增强功能")} value={query} />
+          </label>
+        ) : <span className="cx-toolbar-spacer" />}
+        {/* 总开关：一个紧凑开关，说明放悬停。 */}
+        <label className="feature-toggle enhance-master-switch cx-enhance-master-switch" title={t(masterItem.description)}>
+          <input
+            checked={form.enhancementsEnabled}
+            onChange={(event) => onFormChange({ ...form, enhancementsEnabled: event.currentTarget.checked })}
+            type="checkbox"
+          />
+          <span><strong>{t(masterItem.title)}</strong></span>
+          <ToggleVisual />
+        </label>
+      </div>
+      <div className="sectioned-body cx-enhance-body">
+      {restartPending.length ? (
+        <CxBanner
+          detail={restartPending.map((item) => t(item.title).replace(EXPERIMENTAL_TITLE, "")).join("、")}
+          icon={<RotateCcw />}
+          title={tf("{0} 项改动重启 Codex 后生效", [restartPending.length])}
+          tone="warn"
+        >
+          <button className="cx-secondary" onClick={clearRestartPending} type="button">{t("稍后")}</button>
+          <button
+            className="cx-primary"
+            disabled={restartBusy}
+            onClick={() => void (async () => {
+              setRestartBusy(true);
+              try {
+                if (await actions.restart()) clearRestartPending();
+              } finally {
+                setRestartBusy(false);
+              }
+            })()}
+            type="button"
+          >
+            {restartBusy ? <Loader2 className="cx-dash-spin" /> : <RotateCcw />}
+            {t("重启 Codex")}
+          </button>
+        </CxBanner>
+      ) : null}
+      {form.enhancementsEnabled ? null : (
+        <CxBanner icon={<PowerOff />} title={t("内置拓展已全部暂停")} detail={t("独立模式里的补丁仍然生效；服务配置会保留。")} tone="warn">
+          <button className="cx-primary" onClick={() => onFormChange({ ...form, enhancementsEnabled: true })} type="button">{t("全部启用")}</button>
+        </CxBanner>
+      )}
+      <div className="enhance-tab-panel cx-enhance-pane" id="enhance-pane-general" role="tabpanel" aria-labelledby="enhance-tab-general" hidden={activeTab !== "general"}>
+        {/* 关闭增强时这组是唯一仍会生效的补丁，因此提到最前面；开启增强时它排在最后。 */}
+        {masterEnabled ? null : <StandaloneModeGroup hidden={groupHidden(managerStandaloneGroup().id)} renderBuiltin={renderBuiltin} />}
+        {managerBuiltinGroups().map((group) => (
+          <FeatureGroup key={group.id} id={enhancementGroupAnchorId(group)} title={t(group.title)} detail={t(group.description ?? "")} hidden={groupHidden(group.id)}>
+            {managerBuiltinCards(group.id, enhancementPlatform).map(renderBuiltin)}
+          </FeatureGroup>
+        ))}
+        {masterEnabled ? <StandaloneModeGroup hidden={groupHidden(managerStandaloneGroup().id)} renderBuiltin={renderBuiltin} /> : null}
+        {noMatches ? (
+          <CxCard>
+            <CxEmpty title={t("没有匹配的增强功能")}>
+              <button className="cx-secondary" onClick={() => setQuery("")} type="button">{t("清除搜索")}</button>
+            </CxEmpty>
+          </CxCard>
+        ) : null}
+      </div>
+      <div className="enhance-tab-panel" id="enhance-pane-dictation" role="tabpanel" aria-labelledby="enhance-tab-dictation" hidden={activeTab !== "dictation"}>
+        <DictationSettingsPanel form={form} onFormChange={onFormChange} />
+      </div>
+      <div className="enhance-tab-panel" id="enhance-pane-promptEnhance" role="tabpanel" aria-labelledby="enhance-tab-promptEnhance" hidden={activeTab !== "promptEnhance"}>
+        <PromptEnhanceSettingsPanel form={form} onFormChange={onFormChange} />
+      </div>
+      <div className="enhance-tab-panel" id="enhance-pane-stepwise" role="tabpanel" aria-labelledby="enhance-tab-stepwise" hidden={activeTab !== "stepwise"}>
+        <StepwiseSettingsPanel form={form} onFormChange={onFormChange} actions={actions} />
+      </div>
+      </div>
+    </div>
+  );
+}
+
+function StandaloneModeGroup({ renderBuiltin, hidden = false }: { renderBuiltin: (card: BuiltinExtensionCard) => ReactNode; hidden?: boolean }) {
+  const group = managerStandaloneGroup();
+  return (
+    <FeatureGroup id={enhancementGroupAnchorId(group)} title={t(group.title)} detail={t(group.description ?? "")} hidden={hidden}>
+      {managerBuiltinCards(group.id, enhancementPlatform).map(renderBuiltin)}
+    </FeatureGroup>
+  );
+}
+
+type BuiltinSettingsTarget = { tab?: EnhancementTab; route?: Route };
+
+const BUILTIN_SETTINGS_TARGETS: Record<string, BuiltinSettingsTarget> = {
+  dictation: { tab: "dictation" },
+  stepwise: { tab: "stepwise" },
+  "answer-outline": { tab: "stepwise" },
+  "dream-skin": { route: "dreamSkin" },
+};
+
+function BuiltinExtensionCardView({
+  card,
+  form,
+  onFormChange,
+  masterEnabled,
+  state,
+  renderSetting,
+  onOpenSettings,
+  actions,
+}: {
+  card: BuiltinExtensionCard;
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+  masterEnabled: boolean;
+  state?: BuiltinExtension;
+  renderSetting: (item: EnhancementSettingItem) => ReactNode;
+  onOpenSettings: (target: BuiltinSettingsTarget) => void;
+  actions: Actions;
+}) {
+  const { item, entry } = card;
+  const gated = item ? isEnhancementItemMasterGated(item) : true;
+  const disabled = gated && !masterEnabled;
+  let on: boolean;
+  let control: ReactNode;
+  if (item?.control === "select") {
+    // 下拉型（打字特效）：开关写 builtinOn / builtinOff，样式在打开后作为参数选。
+    const key = item.key as keyof BackendSettings;
+    const value = String(form[key] ?? "");
+    on = value !== "" && value !== (item.builtinOff ?? "off");
+    control = (
+      <FeatureToggle
+        title={t(item.title)}
+        detail={t(item.description)}
+        checked={on}
+        disabled={disabled}
+        onChange={(checked) => onFormChange({ ...form, [key]: checked ? item.builtinOn ?? "" : item.builtinOff ?? "off" })}
+      />
+    );
+  } else if (item) {
+    on = form[item.key as keyof BackendSettings] === true;
+    control = renderSetting(item);
+  } else if (entry?.setting) {
+    const setting = entry.setting;
+    on = builtinSettingValue(form, setting) === true;
+    control = (
+      <FeatureToggle
+        title={t(entry.title)}
+        detail={t(entry.description)}
+        checked={on}
+        disabled={disabled}
+        onChange={(checked) => onFormChange(withBuiltinSetting(form, setting, checked))}
+      />
+    );
+  } else {
+    on = state?.enabled ?? true;
+    control = (
+      <FeatureToggle
+        title={t(entry?.title ?? card.id)}
+        detail={t(entry?.description ?? "")}
+        checked={on}
+        disabled={disabled}
+        onChange={(checked) => void actions.setUserScriptEnabled(`builtin:${card.id}`, checked)}
+      />
+    );
+  }
+  const target = BUILTIN_SETTINGS_TARGETS[card.id];
+  const selectOptions = item?.control === "select" ? (item.options ?? []).filter((option) => option.value !== (item.builtinOff ?? "off")) : [];
+  return (
+    <div className="builtin-card" data-builtin-id={card.id}>
+      {target ? (
+        // 「设置」做成开关卡内、开关左侧的齿轮，不再单占一行。
+        <div className="builtin-card-head has-settings">
+          {control}
+          <button
+            type="button"
+            className="builtin-card-settings"
+            title={t("设置")}
+            aria-label={tf("{0} 设置", [t(entry?.title ?? item?.title ?? card.id)])}
+            onClick={() => onOpenSettings(target)}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      ) : control}
+      {state?.replacedBy ? (
+        <small className="builtin-card-note">{tf("已被 {0} 顶替", [state.replacedBy.replace(/^user:/, "")])}</small>
+      ) : null}
+      {on && (card.params.length || selectOptions.length) ? (
+        <div className="builtin-card-params">
+          {item?.control === "select" ? (
+            <AppSelect<string>
+              ariaLabel={t(item.title)}
+              value={String(form[item.key as keyof BackendSettings] ?? "")}
+              disabled={disabled}
+              onChange={(value) => onFormChange({ ...form, [item.key]: value })}
+              options={selectOptions.map((option) => ({ value: option.value, label: t(option.label) }))}
+            />
+          ) : null}
+          {card.params.map((param) => (
+            <EnhancementSettingControl key={param.key} item={param} form={form} onFormChange={onFormChange} masterEnabled={masterEnabled} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function EnhancementSettingControl({
+  item,
+  form,
+  onFormChange,
+  masterEnabled,
+  onToggle,
+}: {
+  item: EnhancementSettingItem;
+  form: BackendSettings;
+  onFormChange: (value: BackendSettings) => void;
+  masterEnabled: boolean;
+  /** 需要在写入前插入确认等步骤时覆盖默认写入。 */
+  onToggle?: (value: boolean) => void;
+}) {
+  const disabled = isEnhancementItemMasterGated(item) && !masterEnabled;
+  const detail = t(masterEnabled && item.descriptionWhenEnhancementsOn ? item.descriptionWhenEnhancementsOn : item.description);
+  if (item.control === "select") {
+    const key = item.key as keyof BackendSettings;
+    return (
+      <div className={`feature-toggle ${disabled ? "disabled" : ""}`}>
+        <span>
+          <strong>{t(item.title)}</strong>
+          <small title={detail}>{detail}</small>
+        </span>
+        <AppSelect<string>
+          ariaLabel={t(item.title)}
+          value={String(form[key] ?? "")}
+          disabled={disabled}
+          onChange={(value) => onFormChange({ ...form, [key]: value })}
+          options={(item.options ?? []).map((option) => ({ value: option.value, label: t(option.label) }))}
+        />
+      </div>
+    );
+  }
+  const key = item.key as BooleanSettingKey;
+  return (
+    <FeatureToggle
+      title={t(item.title)}
+      detail={detail}
+      checked={form[key]}
+      disabled={disabled}
+      onChange={onToggle ?? ((value) => onFormChange({ ...form, [key]: value }))}
+    />
+  );
+}
+
+function dictationSettingsValidationMessage(issue: DictationSettingsIssue | null): string | null {
+  if (issue === "baseUrl") return t("语音 Base URL 必须是 HTTP(S) 基础地址，不能包含账号密码、查询参数或片段。");
+  if (issue === "model") return t("启用语音输入时需要填写语音模型。");
+  if (issue === "apiKeyEnv") return t("语音 API Key 环境变量名称只能包含字母、数字和下划线，且不能以数字开头。");
+  return null;
+}
+
+function promptEnhanceSettingsValidationMessage(issue: PromptEnhanceSettingsIssue | null): string | null {
+  if (issue === "baseUrl") return t("请填写 Base URL");
+  if (issue === "model") return t("请填写模型");
+  return null;
 }

@@ -179,7 +179,7 @@ fn windows_installer_is_named_by_arch_and_refuses_the_wrong_arch() {
     // arm64 安装包装在 x64 上启动不了：装前按架构拦下，文件名带架构避免上传时互相覆盖。
     let nsi = std::fs::read_to_string("../../scripts/installer/windows/CodexPlusPlus.nsi").unwrap();
     assert!(nsi.contains("!define ARCH \"x64\""), "没传时默认 x64");
-    assert!(nsi.contains("CodexPlusPlus-${VERSION}-windows-${ARCH}-setup.exe"));
+    assert!(nsi.contains("Codex3N-${VERSION}-windows-${ARCH}-setup.exe"));
     assert!(nsi.contains("!include \"x64.nsh\""));
     let on_init = nsi
         .split_once("Function .onInit")

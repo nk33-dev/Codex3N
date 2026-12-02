@@ -104,10 +104,11 @@ test("heartbeat retries settings revisions after failed or overlapping reads", a
   assert.equal(weixinHeartbeats, 1, "unchanged settings still let Weixin retry");
 
   weixinRevision = "weixin-turn";
-  await context.checkBackendStatus();
+  const weixinRequest = context.checkBackendStatus();
+  await settle();
   assert.equal(reads, 4, "a Weixin turn refreshes the snapshot without a settings change");
   pending.shift()!(true);
-  await settle();
+  await weixinRequest;
   await context.checkBackendStatus();
   assert.equal(reads, 4);
   assert.equal(weixinHeartbeats, 2);

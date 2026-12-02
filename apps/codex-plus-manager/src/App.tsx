@@ -1,3 +1,6 @@
+import { isWeixinQrPending, startWeixinQrPolling } from "./weixin-qr-polling";
+import { ClaudeSessionsScreen } from "./screens/ClaudeSessionsScreen";
+import type { EnhancementTab } from "./enhancement-navigation";
 import { dictationSettingsIssue, type DictationSettingsIssue } from "./dictation-settings";
 import { promptEnhanceSettingsIssue, type PromptEnhanceSettingsIssue } from "./prompt-enhance-settings";
 import { invoke } from "@tauri-apps/api/core";
@@ -149,11 +152,13 @@ import {
   type RouteTarget,
   routeTitle,
   routeTool,
+  safeReturnRoute,
   settingsModeRoutes,
   isLocalServiceRoute,
   type ToolId,
   visibleActiveTool,
 } from "./routes";
+import { filterVisibleSidebarTools, normalizeHiddenSidebarAgents } from "./sidebar-agents";
 import { CodexMultiLaunchScreen } from "./MultiLaunchScreen";
 import { SessionRepairPanel } from "./SessionRepairPanel";
 import { HomeScreen } from "./HomeScreen";
@@ -183,6 +188,7 @@ const RemoteControlPage = lazyNamed(() => import("./RemoteControlPage"), "Remote
 const ClaudeLocalizationScreen = lazyNamed(() => import("./ClaudeDesktopPage"), "ClaudeLocalizationScreen");
 const WeixinConnectScreen = lazyNamed(() => import("./WeixinPage"), "WeixinConnectScreen");
 const UserScriptsScreen = lazyNamed(() => import("./ExtensionsPage"), "UserScriptsScreen");
+const StartupRescueScreen = lazyNamed(() => import("./ExtensionsPage"), "StartupRescueScreen");
 const EnhanceScreen = lazyNamed(() => import("./ExtensionsPage"), "EnhanceScreen");
 const ExtensionManagerPanel = lazyNamed(() => import("./ExtensionManagerPanel"), "ExtensionManagerPanel");
 const GlobalSettingsScreen = lazyNamed(() => import("./SettingsScreens"), "GlobalSettingsScreen");
@@ -191,6 +197,7 @@ const AppSettingsFocus = lazyNamed(() => import("./SettingsScreens"), "AppSettin
 const MaintenanceScreen = lazyNamed(() => import("./SettingsScreens"), "MaintenanceScreen");
 const AgentSettingsScreen = lazyNamed(() => import("./SettingsScreens"), "AgentSettingsScreen");
 const SharedServiceSettings = lazyNamed(() => import("./SettingsScreens"), "SharedServiceSettings");
+const RequestRetrySettings = lazyNamed(() => import("./SettingsScreens"), "RequestRetrySettings");
 const AgentCachePanel = lazyNamed(() => import("./agent-cache"), "AgentCachePanel");
 const OnboardingTour = lazyNamed(() => import("./OnboardingTour"), "OnboardingTour");
 const RequestLogScreen = lazyNamed(() => import("./RequestLogScreen"), "RequestLogScreen");
@@ -417,7 +424,9 @@ export function App() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => loadThemePreference());
   const [systemDark, setSystemDark] = useState(() => systemPrefersDark());
   const theme: Theme = resolveTheme(themePreference, systemDark);
+  const navigationRevision = useRef(0);
   const [route, setRouteState] = useState<Route>(() => loadInitialRoute());
+  const [enhancementTab, setEnhancementTab] = useState<EnhancementTab>("general");
   // 启动后空闲时把按需加载的页面代码预先读进来：第一次切到这些页面也不用等（见 lazy-page.tsx）。
   useEffect(() => preloadLazyPages(), []);
   // 轮询、事件回调里读当前页用（闭包里的 route 可能是旧的）。
@@ -436,6 +445,7 @@ export function App() {
     const leave = () => {
       relayCommonDirty.current = false;
       setRelayCommonOpen(false);
+      navigationRevision.current += 1;
       setRouteState(next);
     };
     if (!relayCommonDirty.current) {
@@ -780,27 +790,36 @@ export function App() {
     return () => { disposed = true; window.removeEventListener(BACKEND_SETTINGS_CHANGED_EVENT, handler); };
   }, []);
 
-  const refreshSettings = async (silent = false) => {
+  const refreshSettings = async (silent = false, isCurrent = () => true) => {
+    const previous = settingsRef.current?.settings;
+    const formAtLoad = settingsFormRef.current;
     const result = await run(() => call<SettingsResult>("load_settings"));
-    if (result) {
+    if (result && isCurrent()) {
       setSettings(result);
       const normalized = normalizeSettings(result.settings);
-      setSettingsForm(normalized);
+      setSettingsForm((current) => {
+        if (!previous) return current === formAtLoad ? normalized : current;
+        const base = normalizeSettings(previous);
+        const merged = rebaseSettingsEdits(current, base, normalized);
+        return mergeRotatedAuthContents(merged, base, normalized);
+      });
       // 侧栏聚焦的工具以后端存的为准，避免刷新后跳回 codex。
       setActiveTool(visibleActiveTool(normalized.activeTool));
       setLaunchForm((current) => ({
         ...current,
         appPath: current.appPath || result.settings.codexAppPath || "",
       }));
-      if (!silent) showResultNotice(t("设置已加载"), result, { silentSuccess: true });
+      if (result.settings.secretDecryptionFailures?.length) showNotice(t("设置已加载"), t("部分密钥无法解密，原密文已保留；请修复系统凭据或重新填写密钥。"), "degraded");
+      else if (!silent) showResultNotice(t("设置已加载"), result, { silentSuccess: true });
       return normalized;
     }
     return null;
   };
 
-  const refreshWeixinStatus = async (silent = false) => {
+  const refreshWeixinStatus = async (silent = false, isCurrent = () => true) => {
     const result = await run(() => call<WeixinConnectStatusResult>("weixin_connect_status"));
     if (result) {
+      if (!isCurrent()) return null;
       setWeixinStatus(result);
       if (!silent) showResultNotice(t("微信连接"), result, { silentSuccess: true });
     }
@@ -1087,7 +1106,7 @@ export function App() {
   const undoDeleteLocalSessions = async (token: string) => {
     const result = await run(() => call<UndoDeleteLocalSessionResult>("undo_delete_local_sessions", { token }));
     if (!result) return;
-    showNotice(t("撤销删除"), result.message, result.status === "undone" ? "ok" : "failed");
+    showNotice(t("撤销删除"), result.message, result.status === "ok" ? "ok" : "failed");
     await refreshLocalSessions(true, localSessions?.offset ?? 0);
   };
   const undoDeleteAction = (token: string | null | undefined): NoticeAction | undefined =>
@@ -1186,6 +1205,67 @@ export function App() {
     if (result) showNotice(t("批量删除会话"), result.message, result.status, result.succeeded ? undoDeleteAction(result.undoToken) : undefined);
     await refreshLocalSessions(true, localSessions?.offset ?? 0);
     return true;
+  };
+
+  const confirmProtectedSessionDelete = (title: string, message: string) =>
+    appConfirm(message, { title, confirmText: t("删除"), danger: true });
+
+  const deleteInvalidLocalSessions = async () => {
+    const preview = await run(() => call<CommandResult<{ sessions: LocalSession[]; missingProjectSessions?: LocalSession[] }>>("preview_invalid_local_sessions"));
+    if (!preview || !isSuccessStatus(preview.status)) {
+      if (preview) showResultNotice(t("删除无效会话"), preview);
+      return;
+    }
+    const missingProjectSessions = preview.missingProjectSessions ?? [];
+    if (!preview.sessions.length && !missingProjectSessions.length) {
+      showNotice(t("删除无效会话"), t("未发现可安全删除的无效会话。远程、归档和有恢复来源的会话均保留。"), "ok");
+      return;
+    }
+    if (preview.sessions.length) {
+      const confirmed = await confirmProtectedSessionDelete(t("删除无效会话"), tf("检查发现 {0} 个对话记录已丢失的本地会话。确认删除数据库记录和索引？删除会创建备份；确认后会再次检查，已恢复的会话将跳过。请保持 Codex 应用关闭。", [preview.sessions.length]));
+      if (confirmed) {
+        const result = await run(() => call<CommandResult<Record<string, unknown>>>("delete_invalid_local_sessions", { sessionIds: preview.sessions.map((session) => session.id) }));
+        if (result) showResultNotice(t("删除无效会话"), result);
+      }
+    }
+    // 项目目录没了但对话内容还在，可能只是移动了目录，单独确认后走普通删除。
+    if (missingProjectSessions.length) {
+      const projects = Array.from(new Set(missingProjectSessions.map((session) => session.cwd)));
+      const listed = projects.slice(0, 6).map((path) => `- ${truncateSessionDeletePreview(path)}`).join("\n");
+      const extra = projects.length > 6 ? tf("\n...以及另外 {0} 个目录", [projects.length - 6]) : "";
+      const confirmed = await confirmProtectedSessionDelete(
+        t("删除目录已不存在的会话"),
+        tf("另有 {0} 个会话的项目目录已不存在（共 {1} 个目录），对话内容仍在。如果只是移动了目录，请取消。确认删除这些会话？删除会创建备份。\n\n{2}{3}", [missingProjectSessions.length, projects.length, listed, extra]),
+      );
+      if (confirmed) await deleteSessionsInBatch(t("删除目录已不存在的会话"), missingProjectSessions);
+    }
+    await refreshLocalSessions(true, localSessions?.offset ?? 0);
+  };
+
+  const deleteProjectLocalSessions = async (projectPath: string, label: string) => {
+    const listed = await run(() => call<CommandResult<{ sessions: LocalSession[] }>>("list_project_local_sessions", { projectPath }));
+    if (!listed || !isSuccessStatus(listed.status)) {
+      if (listed) showResultNotice(t("删除项目会话"), listed);
+      return;
+    }
+    if (!listed.sessions.length) {
+      showNotice(t("删除项目会话"), t("这个项目没有本地会话。"), "ok");
+      return;
+    }
+    const confirmed = await confirmProtectedSessionDelete(
+      t("删除项目会话"),
+      tf("删除项目“{0}”的全部 {1} 个会话？此操作会删除本地数据库记录和 rollout 文件，并为每个会话创建备份。\n\n{2}", [label, listed.sessions.length, projectPath]),
+    );
+    if (!confirmed) return;
+    await deleteSessionsInBatch(t("删除项目会话"), listed.sessions);
+    await refreshLocalSessions(true, localSessions?.offset ?? 0);
+  };
+
+  const deleteSessionsInBatch = async (title: string, sessions: LocalSession[]) => {
+    const result = await run(() => call<DeleteLocalSessionsResult>("delete_local_sessions", {
+      request: { sessions: sessions.map((session) => ({ sessionId: session.id, title: session.title, dbPath: session.dbPath })) },
+    }));
+    if (result) showNotice(title, result.message, result.failed ? "failed" : result.status, undoDeleteAction(result.undoToken));
   };
 
   const archiveLocalSessions = async (sessions: LocalSession[], archived = true) => {
@@ -1409,9 +1489,12 @@ export function App() {
 
   const consumePendingManagerNavigation = async (): Promise<boolean> => {
     try {
+      const revision = navigationRevision.current;
       const navigation = await invoke<ManagerNavigationIntent | null>("consume_pending_manager_navigation");
       if (!navigation) return false;
+      if (revision !== navigationRevision.current) return true;
       const destination = managerNavigationDestination(navigation);
+      if (destination.route === "enhance") setEnhancementTab(destination.section ?? "general");
       if (destination.route === "enhance" || destination.route === "pluginMarket" || destination.route === "weixin" || destination.route === "sessions") {
         setActiveTool("codex");
       }
@@ -1420,7 +1503,7 @@ export function App() {
         setRecoveryRefreshRequest(current => current + 1);
       }
       // 和侧栏点进去走同一条路：会话页的列表等数据也会读。
-      await navigate(destination.route);
+      await navigateRef.current(destination.route);
       return true;
     } catch (error) {
       logDiagnostic("manager.navigation_failed", { error: stringifyError(error) });
@@ -2667,7 +2750,6 @@ export function App() {
         setSetupChecking(false);
       });
     }
-    // 启动落在首页，首页就是赞助商推荐，所以启动就拉一次；它是网络请求，不挡后面的本地加载。
     const localLoads = Promise.all([
       settingsLoad,
       refreshOverview(true),
@@ -2832,36 +2914,38 @@ export function App() {
     };
   }, []);
 
+  const weixinQrPending = !!weixinQr && isWeixinQrPending(weixinQr.qrStatus);
+  // 主题卡片的「更多操作」是原生 details 弹层：原生不会因为点了别处就收起，
+  // 会出现多个菜单同时展开。这里统一做外点收起（details 的开关是 DOM 瞬态，不经 React 状态）。
   useEffect(() => {
-    if (!weixinQr || !["", "wait", "scaned"].includes(weixinQr.qrStatus)) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    const poll = async () => {
-      try {
-        const result = await call<WeixinQrResult>("weixin_connect_qr_status");
-        if (cancelled) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest("[data-popover-menu]")) return;
+      document.querySelectorAll<HTMLDetailsElement>("details[data-popover-menu][open]").forEach((node) => {
+        node.open = false;
+      });
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
+
+  useEffect(() => {
+    if (!weixinQrPending) return;
+    return startWeixinQrPolling({
+      read: () => call<WeixinQrResult>("weixin_connect_qr_status"),
+      onConfirmed: async (isCurrent) => {
+        const formAtLoad = settingsFormRef.current;
+        await refreshSettings(true, () => isCurrent() && settingsFormRef.current === formAtLoad);
+        if (isCurrent()) await refreshWeixinStatus(true, isCurrent);
+      },
+      onResult: (result) => {
         setWeixinQr(result);
-        if (result.qrStatus === "confirmed") {
-          await refreshSettings(true);
-          await refreshWeixinStatus(true);
-          showNotice(t("微信扫码登录"), result.message, result.status);
-          return;
-        }
-        if (!isSuccessStatus(result.status) || result.qrStatus === "expired") {
-          showResultNotice(t("微信扫码登录"), result);
-          return;
-        }
-        timer = window.setTimeout(poll, 1_000);
-      } catch (error) {
-        if (!cancelled) showNotice(t("微信扫码登录"), stringifyError(error), "failed");
-      }
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer) window.clearTimeout(timer);
-    };
-  }, [weixinQr?.qrStatus, weixinQr?.qrContent]);
+        if (result.qrStatus === "confirmed") showNotice(t("微信扫码登录"), result.message, result.status);
+        else if (!isSuccessStatus(result.status) || result.qrStatus === "expired") showResultNotice(t("微信扫码登录"), result);
+      },
+      onError: (error) => showNotice(t("微信扫码登录"), stringifyError(error), "failed"),
+    });
+  }, [weixinQrPending, weixinQr?.qrContent]);
 
   // 微信页轮询连接状态：静默读，失败不弹提示（等下一轮），状态没变不重渲染。
   usePolling(async () => {
@@ -3055,6 +3139,10 @@ export function App() {
       refreshLiveContextEntries,
       syncLiveContextEntries,
       refreshScriptMarket,
+      testStepwiseSettings: async (settings: BackendSettings) => {
+        const result = await run(() => call<CommandResult<unknown>>("test_stepwise_settings", { settings }));
+        if (result) showNotice(t("测试连接"), result.message, result.status);
+      },
       refreshUserScriptInventory,
       reloadUserScripts: async () => { await reloadUserScripts(); },
       installMarketScript,
@@ -3461,6 +3549,25 @@ export function App() {
     () => contextEntriesByKind(contextEntriesWithLiveEntries(settingsForm, liveContextEntries), "plugin"),
     [settingsForm, liveContextEntries],
   );
+  const hiddenSidebarAgents = useMemo(
+    () => normalizeHiddenSidebarAgents(settingsForm.hiddenSidebarAgents),
+    [settingsForm.hiddenSidebarAgents],
+  );
+  const visibleToolEntries = useMemo(
+    () => filterVisibleSidebarTools(toolEntries, hiddenSidebarAgents),
+    [toolEntries, hiddenSidebarAgents],
+  );
+  // 当前选中的 Agent 被用户隐藏时，自动切回第一个可见 Agent；若停在它的专属页且不在设置模式下，回到首页。
+  useEffect(() => {
+    if (!hiddenSidebarAgents.includes(activeTool as never)) return;
+    setActiveTool(visibleActiveTool(activeTool, hiddenSidebarAgents));
+    if (!settingsModeRoutes.has(route) && routeTool(route) === activeTool) {
+      void navigate("home");
+    }
+    // navigate 每次渲染都是新函数，只在隐藏集合或当前工具变化时纠偏。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTool, hiddenSidebarAgents, route]);
+
   // 停在不属于当前 Agent 的页面上：回到当前 Agent 的落脚页。
   useEffect(() => {
     const currentRoute = routes.find((candidate) => candidate.id === route);
@@ -3479,12 +3586,13 @@ export function App() {
     return { id: `${group}:${routeId}`, group, label: item.label, keywords: `${routeId} ${keywords}`, icon: <Icon className="h-4 w-4" />, run };
   };
   const pushCommand = (command: PaletteCommand | null) => { if (command) paletteCommands.push(command); };
-  // 分组按顺序出标题：「全局管理」几项连在一起（首页打头），「本地服务」排在它后面，和侧栏顺序一致。
+  // 分组按顺序出标题：「全局管理」几项连在一起（首页、总览打头），「本地服务」排在它后面，和侧栏顺序一致。
   pushCommand(routeCommand("home", t("全局管理"), () => void navigate("home"), "home"));
+  pushCommand(routeCommand("hub", t("全局管理"), () => void navigate("hub"), "hub overview topology 总览 拓扑 网关 本地服务"));
   managementNavigationRoutes.forEach((routeId) => pushCommand(routeCommand(routeId, t("全局管理"), () => void navigate(routeId))));
   pushCommand(routeCommand("requestLog", t("全局管理"), () => void navigate("requestLog"), "usage requests"));
   gatewayNavigationRoutes.forEach((routeId) => pushCommand(routeCommand(routeId, t("本地服务"), () => void navigate(routeId), "gateway 网关 本地服务")));
-  for (const tool of toolEntries.filter((entry) => entry.switchable)) {
+  for (const tool of visibleToolEntries.filter((entry) => entry.switchable)) {
     agentRoutes(tool.id).forEach((routeId) => pushCommand(routeCommand(routeId, tool.name, () => void switchTool(tool.id, routeId), tool.id)));
   }
   // 设置的各个分类（含缓存清理、Computer Use 等设置模式里的页面）都能搜到：「更新」「日志」「配置体检」……
@@ -3572,7 +3680,7 @@ export function App() {
     <div className={`shell ${theme}`}>
       <AppSidebar
         setupSlotRef={setSetupSlot}
-        tools={toolEntries}
+        tools={visibleToolEntries}
         activeTool={activeTool}
         route={route}
         theme={theme}
@@ -3594,7 +3702,7 @@ export function App() {
           // 设置页里切分类只换显示的卡片，不再整页重读；各分类的数据在显示时读（见下方 effect）。
           if (next !== route) void navigate(next);
         }}
-        onExitSettings={() => void navigate(lastMainRoute.current)}
+        onExitSettings={() => void navigate(safeReturnRoute(lastMainRoute.current, hiddenSidebarAgents))}
         codexRun={codexRun}
         claudeRun={claudeRun}
       />
@@ -3778,7 +3886,7 @@ export function App() {
           {route === "sessions" && sessionTab !== "codex" ? (
             <div className="mg-page gateway-page">
               <div className="mg-content gw-content">
-                <SessionsView agent={sessionTab} notify={actions.showMessage} />
+                {sessionTab === "claude" ? <ClaudeSessionsScreen /> : <SessionsView agent={sessionTab} notify={actions.showMessage} />}
               </div>
             </div>
           ) : null}
@@ -3787,6 +3895,7 @@ export function App() {
               sessions={localSessions}
               loading={localSessionsLoading}
               notify={actions.showMessage}
+              onDeleteProject={deleteProjectLocalSessions}
               onRefresh={(offset, filter) => actions.refreshLocalSessions(false, offset ?? 0, filter)}
               onDelete={actions.deleteLocalSession}
               onDeleteMany={actions.deleteLocalSessions}
@@ -3808,7 +3917,8 @@ export function App() {
               repairPanel={<SessionRepairPanel dirty={settingsDirty} form={settingsForm} providerSyncProgress={providerSyncProgress}
                 sessionIndexRepairActive={sessionIndexRepairActive} sessionIndexRepairReport={sessionIndexRepairReport}
                 sessionIndexRepairReportError={sessionIndexRepairReportError} providerSyncTargets={providerSyncTargets}
-                selectedProviderSyncTarget={selectedProviderSyncTarget} onFormChange={setSettingsForm} actions={actions} />}
+                selectedProviderSyncTarget={selectedProviderSyncTarget} onFormChange={setSettingsForm} actions={actions}
+                onDeleteInvalid={deleteInvalidLocalSessions} />}
             />
           ) : null}
           {route === "context" ? (
@@ -3846,8 +3956,13 @@ export function App() {
             />
           ) : null}
           {/* 旧的 dreamSkin 路由（皮肤急救）并进了「启动急救」页；navigate 会把它改写成 enhance，这里兜底。 */}
-          {route === "enhance" || route === "dreamSkin" ? (
-            <EnhanceScreen
+          {route === "enhance" ? (
+            <EnhanceScreen dirty={settingsDirty} activeTab={enhancementTab} onTabChange={setEnhancementTab}
+              form={settingsForm} onFormChange={setSettingsForm} builtins={settings?.user_scripts?.builtins ?? []}
+              onNavigate={(next) => void navigate(next)} actions={actions} />
+          ) : null}
+          {route === "dreamSkin" ? (
+            <StartupRescueScreen
               dirty={settingsDirty}
               form={settingsForm}
               onFormChange={setSettingsForm}
@@ -3870,7 +3985,7 @@ export function App() {
           {route === "home" ? (
             <HomeScreen
               actions={actions}
-              tools={toolEntries}
+              tools={visibleToolEntries}
               codexRunning={codexAppRunning}
               launchPending={launchPending}
               onLaunchCodex={() => void (codexAppRunning ? restart() : launch())}
@@ -3905,6 +4020,11 @@ export function App() {
                     onFormChange={setSettingsForm}
                     overview={overview}
                   />
+                </Suspense>
+              }
+              extraSections={
+                <Suspense fallback={null}>
+                  <RequestRetrySettings form={settingsForm} onFormChange={setSettingsForm} />
                 </Suspense>
               }
               codexRun={codexRun}
@@ -3970,6 +4090,7 @@ export function App() {
                   }}
                   dirty={settingsDirty}
                   form={settingsForm}
+                  onFormChange={setSettingsForm}
                   settings={settings}
                   theme={theme}
                   themePreference={themePreference}
@@ -4175,7 +4296,7 @@ function initialPreviewRoute(): string | null {
 
 /** 启动落在首页；`?previewRoute=` 指定页面（旧 id 换成现在的页面），要看更新时落在设置页。 */
 function loadInitialRoute(): Route {
-  if (typeof window === "undefined") return "home";
+  if (typeof window === "undefined") return "hub";
   const params = new URLSearchParams(window.location.search);
   const previewRoute = initialPreviewRoute();
   const previewTarget = previewRoute ? resolveRouteAlias<string>(previewRoute) : null;
@@ -4185,7 +4306,7 @@ function loadInitialRoute(): Route {
   if (params.get("showUpdate") === "1" || window.location.hash === "#about") {
     return "settings";
   }
-  return "home";
+  return "hub";
 }
 
 /** 「关于」已经并进「设置」：启动时要看更新，就滚到版本与更新。 */
