@@ -362,13 +362,12 @@ fn github_release_workflow_builds_one_universal_macos_dmg() {
 
     // 通用包：单个 job 在两个 target 上各编一遍，由 build-universal.sh
     // 用 lipo 合并。两个架构的 std 都要装。
-    assert!(workflow.contains("macos-15"));
+    assert!(workflow.contains("runs-on: macos-15-intel"));
     assert!(workflow.contains("x86_64-apple-darwin,aarch64-apple-darwin"));
     assert!(workflow.contains("build-universal.sh \"$VERSION\""));
 
     // 发布产物仍是单个通用包，不应恢复分架构安装包。
     assert!(!workflow.contains("matrix.arch"));
-    assert!(!workflow.contains("macos-15-intel"));
 }
 
 #[test]
