@@ -149,10 +149,19 @@ async fn anthropic_message_stop_clears_live_request_without_http_eof() {
         UpstreamWireApi::AnthropicMessages,
         &[],
         &[
-            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\",\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":4}}}\n\n",
-            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\",\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":4,\"output_tokens\":3}}}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_",
             "stop\"}\n\n",
+        ],
+    )
+    .await;
+    // message_delta 转成带用量的 finish_reason；这个终止信号到齐后同样不等 HTTP EOF。
+    assert_completed_without_eof(
+        UpstreamWireApi::AnthropicMessages,
+        &[],
+        &[
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":4,\"output_tokens\":3}}\n\n",
         ],
     )
     .await;
