@@ -648,10 +648,6 @@
   background: transparent;
   box-shadow: none;
 }
-:root .shell .cx-feature-card .feature-toggle:hover,
-:root .shell .cx-enhance-master .feature-toggle:hover {
-  background: hsl(var(--accent) / 0.3);
-}
 :root .shell .cx-feature-card .builtin-card-params > .app-select,
 :root .shell .cx-feature-card .builtin-card-params > div:first-child:not(.feature-toggle) {
   margin: 6px 14px 6px 0;

@@ -597,7 +597,7 @@ test("catalog refresh shows progress without confusing a local scan, and clears 
   await tick(); ui.render();
   assert.equal(ui.find((node) => isRefresh(node)).props.disabled, false);
   assert.equal(ui.find((node) => node.props.className === "cx-skill-groups").props["aria-busy"], false);
-  ui.selectTab("发现");
+  ui.refreshCatalog();
   assert.equal(ui.find((node) => isRefreshing(node)).props.disabled, true);
   finishCatalog(structuredClone(ui.server));
   await tick(); ui.render();

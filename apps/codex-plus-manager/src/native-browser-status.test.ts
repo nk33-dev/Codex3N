@@ -70,7 +70,7 @@ test("patch diagnostics describe only patch state, not browser availability", ()
 });
 
 test("consent precedes enabling, default is off, and refresh is read-only", async () => {
-  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const app = await readFile(new URL("./ExtensionsPage.tsx", import.meta.url), "utf8");
   const defaults = await readFile(new URL("./lib/default-settings.ts", import.meta.url), "utf8");
   const component = await readFile(new URL("./native-browser-settings.tsx", import.meta.url), "utf8");
   assert.match(defaults, /codexAppNativeBrowserRequireIdentification: false/);

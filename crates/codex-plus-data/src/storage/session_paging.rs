@@ -45,9 +45,8 @@ impl LocalSessionFilter {
     }
 }
 
-/// 项目目录的分组身份：统一分隔符、去掉末尾斜杠，保留大小写和空格；
-/// 去掉 Windows 长路径前缀（`\\?\C:\` → `C:/`，`\\?\UNC\srv\share` → `//srv/share`，#2791），
-/// 盘符统一大写（VS Code 里起的 Agent 会记成 `c:\…`，#2937）。和前端 `normalizeProjectPath` 一致。
+/// 项目目录的分组身份：Windows 盘符和 UNC 路径忽略大小写及长路径前缀，
+/// POSIX 路径保留大小写和空格。和前端 `projectPathKey` 一致。
 pub fn normalized_project_path(path: &str) -> String {
     let path = path.replace('\\', "/");
     let path = path.trim_end_matches('/');
@@ -60,7 +59,7 @@ pub fn normalized_project_path(path: &str) -> String {
             .get(..4)
             .is_some_and(|head| head.eq_ignore_ascii_case("UNC/"))
         {
-            return format!("//{}", &rest[4..]);
+            return format!("//{}", &rest[4..]).to_lowercase();
         }
         let bytes = rest.as_bytes();
         if bytes.len() >= 2
@@ -73,14 +72,13 @@ pub fn normalized_project_path(path: &str) -> String {
         break;
     }
     let bytes = plain.as_bytes();
-    if bytes.len() >= 2
-        && bytes[0].is_ascii_lowercase()
+    let drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
-        && (bytes.len() == 2 || bytes[2] == b'/')
-    {
-        let mut upper = plain.to_string();
-        upper[..1].make_ascii_uppercase();
-        return upper;
+        && (bytes.len() == 2 || bytes[2] == b'/');
+    let unc = plain.starts_with("//") && !plain.starts_with("//?/") && !plain.starts_with("//./");
+    if drive || unc {
+        return plain.to_lowercase();
     }
     plain.to_string()
 }

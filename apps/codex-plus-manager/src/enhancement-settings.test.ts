@@ -108,7 +108,7 @@ test("retired enhancements have no settings, navigation or command references in
   assert.deepEqual([...new Set(references)], []);
 });
 
-const ENHANCEMENT_COMPONENTS = ["EnhanceScreen", "StandaloneModeGroup", "StepwiseSettingsPanel", "EnhancementSettingControl", "BuiltinExtensionCardView"];
+const ENHANCEMENT_COMPONENTS = ["EnhanceScreen", "StartupRescueScreen", "StandaloneModeGroup", "StepwiseSettingsPanel", "EnhancementSettingControl", "BuiltinExtensionCardView"];
 
 function settingControls(node: ts.Node) {
   return elements(node).filter((element) => element.tagName.getText(app) === "EnhancementSettingControl");
@@ -172,7 +172,7 @@ test("enhancement switches come only from the settings catalog", () => {
     // 启动急救页另有两个不属于设置清单的本地拓展整体开关（立即生效，不走设置表单）。
     assert.deepEqual(elements(node).filter((element) => element.tagName.getText(app) === "FeatureToggle"
       && /^t\("/.test(attribute(element, "title") ?? "")).map((element) => attribute(element, "title")),
-    name === "EnhanceScreen" ? ['t("启用本地拓展")', 't("下次启动跳过拓展")'] : [], `${name} has a hard-coded switch`);
+    name === "StartupRescueScreen" ? ['t("启用本地拓展")', 't("下次启动跳过拓展")'] : [], `${name} has a hard-coded switch`);
     const literals = descendants(node).filter(ts.isCallExpression)
       .filter((call) => call.expression.getText(app) === "t" && call.arguments[0] && ts.isStringLiteral(call.arguments[0]))
       .map((call) => (call.arguments[0] as ts.StringLiteral).text)
@@ -184,7 +184,7 @@ test("enhancement switches come only from the settings catalog", () => {
   }
   // 会话维护页的自动修复开关与 Codex 设置页同一条文案。
   assert.match(appSource, /const providerSyncItem = enhancementItem\("providerSyncEnabled"\);/);
-  assert.match(appSource, /<strong>\{t\(providerSyncItem\.title\)\}<\/strong>/);
+  assert.match(appSource, /<SettingRow title=\{t\(providerSyncItem\.title\)\}/);
   assert.match(appSource, /<strong>\{t\(masterItem\.title\)\}<\/strong>/);
 });
 
@@ -313,7 +313,7 @@ test("manager deep links select their enhancement tab before displaying the page
   assert.ok(argument && ts.isBinaryExpression(argument));
   assert.equal(argument.operatorToken.kind, ts.SyntaxKind.QuestionQuestionToken);
   assert.equal(argument.left.getText(app), "destination.section");
-  assert.ok(ts.isStringLiteral(argument.right) && argument.right.text === "general");
+  assert.ok(ts.isStringLiteral(argument.right) && argument.right.text === "rescue");
   const route = calls.find((node) => node.expression.getText(app) === "navigateRef.current");
   assert.ok(selection && route && selection.pos < route.pos);
 });
@@ -321,14 +321,14 @@ test("manager deep links select their enhancement tab before displaying the page
 test("all enhancement panes stay mounted while tab selection only changes visibility", () => {
   const enhance = component("EnhanceScreen");
   const panes = elements(enhance).filter((element) => attribute(element, "role") === "tabpanel");
-  assert.equal(panes.length, 4);
-  for (const tab of ["general", "dictation", "promptEnhance", "stepwise"]) {
+  assert.equal(panes.length, 5);
+  for (const tab of ["rescue", "general", "dictation", "promptEnhance", "stepwise"]) {
     const pane = panes.find((element) => attribute(element, "hidden") === `activeTab !== "${tab}"`);
     assert.ok(pane, `missing visibility control for ${tab}`);
     assert.equal(isConditional(pane, enhance), false, `${tab} must retain local form UI state when hidden`);
     assert.ok(attribute(pane, "id"));
   }
-  assert.equal(new Set(panes.map((pane) => attribute(pane, "id"))).size, 4);
+  assert.equal(new Set(panes.map((pane) => attribute(pane, "id"))).size, 5);
   assert.ok(elements(enhance).some((element) => attribute(element, "role") === "tablist"));
   const tabs = elements(enhance).filter((element) => attribute(element, "role") === "tab");
   assert.ok(tabs.length > 0);
@@ -430,7 +430,7 @@ test("native Fast unlock is the only Fast enhancement toggle and keeps the provi
 });
 
 test("启动急救页集中所有能让 Codex 恢复启动的开关，皮肤急救不再单独占页签", () => {
-  const enhance = component("EnhanceScreen");
+  const enhance = component("StartupRescueScreen");
   const calls = descendants(enhance).filter(ts.isCallExpression).map((node) => node.expression.getText(app));
   for (const name of ["actions.setUserScriptsEnabled", "actions.setUserScriptsSkipNextStart", "actions.restoreDreamSkin"]) {
     assert.ok(calls.includes(name), name);
@@ -439,7 +439,8 @@ test("启动急救页集中所有能让 Codex 恢复启动的开关，皮肤急�
   const sections = appSource.slice(appSource.indexOf("const navigationSections"), appSource.indexOf("const routeTool"));
   assert.doesNotMatch(sections, /"dreamSkin"/, "皮肤急救并进启动急救页，不再单独占页签");
   // 旧 dreamSkin 路由（深链、网页一键换肤）仍落到启动急救页。
-  assert.match(appSource, /route === "enhance" \|\| route === "dreamSkin" \? \(\n\s*<EnhanceScreen/);
+  assert.match(appSource, /route === "enhance" \? \(\n\s*<EnhanceScreen[\s\S]*?rescue=\{<StartupRescueScreen/);
+  assert.match(appSource, /if \(target === "dreamSkin"\) setEnhancementTab\("rescue"\)/);
   const confirm = appSource.slice(appSource.indexOf("const confirmPendingDreamSkinCommunity"), appSource.indexOf("const dismissPendingDreamSkinCommunity"));
   assert.match(confirm, /setRoute\("enhance"\)/);
 });

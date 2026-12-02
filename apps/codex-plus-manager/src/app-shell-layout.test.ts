@@ -204,7 +204,7 @@ test("页面不再画第二条标题栏：PageHeader 和工具页的操作都送
 });
 
 test("紧凑密度层：管理页不再套外框，覆盖规则带 .shell 前缀不依赖加载顺序", () => {
-  const layer = styles.slice(styles.indexOf("/* ── Graphite · 紧凑密度"));
+  const layer = styles.slice(styles.indexOf("/* ── Graphite · 紧凑密度"), styles.indexOf("/* ── 页面分区和局部控件"));
   assert.match(layer, /\.shell \.mg-page \{\n  margin: 0 auto;\n  overflow: visible;\n  border: 0;/);
   // 层内每条规则都以 .shell 开头
   const selectors = [...layer.matchAll(/^([^\s/@}][^{]*)\{$/gm)].map((match) => match[1]);
@@ -444,40 +444,19 @@ test("代理设置按归属拆开：本地服务与请求避震移到网关设�
   assert.match(functionSource("App"), /<SharedServiceSettings[\s\S]*?form=\{settingsForm\}/);
 });
 
-test("首页：状态、精选推荐、其他赞助商、常用入口；广告只在首页，首页是侧栏第一项和启动落脚页", () => {
+test("个人版首页保留 Agent 状态和概览，作为侧栏第一项和启动落脚页", () => {
   const app = functionSource("App");
-  assert.match(app, /\{route === "home" \? \(\n\s*<HomeScreen\n\s*ads=\{ads\}/);
+  assert.match(app, /\{route === "home" \? \(\n\s*<HomeScreen/);
   assert.equal((text.match(/<HomeScreen\b/g) ?? []).length, 1);
-  assert.doesNotMatch(text, /SponsorBoard|FloatingSponsor/);
-  // 侧栏主模式第一项；旧「推荐内容」路由跳到首页，设置模式里不再有这一项。
+  assert.doesNotMatch(text, /SponsorBoard|FloatingSponsor|refreshAds|load_ads/);
   assert.match(functionSource("AppSidebar"), /const general: SideEntry\[\] = \[\n\s*\{ key: "home", route: "home", label: t\("首页"\), icon: House, match: \["home"\] \},/);
-  assert.match(app, /case "home":\n\s*loads\.push\(refreshAds\(true\)\);/);
-  assert.doesNotMatch(text.slice(text.indexOf("const settingsModeRoutes"), text.indexOf("const customizeRoutes")), /"recommendations"/);
   const home = functionSource("HomeScreen");
-  // 首页不能全是广告：先是 Agent 双卡状态与薄型概览条，再是精选推荐和更多赞助商。
-  const order = ['title={t("状态")}', 'className="home-metrics"', 'title={t("精选推荐")}', 'title={t("更多赞助商")}'].map((needle) => home.indexOf(needle));
-  assert.ok(order.every((index, position) => index > 0 && (position === 0 || index > order[position - 1])), String(order));
+  assert.ok(home.indexOf('title={t("状态")}') < home.indexOf('className="home-metrics"'));
   assert.match(home, /className="home-agent-grid"/);
   assert.match(home, /const gatewayInUse = connected\.size > 0;/);
-  // Codex 卡直达 Codex 自己的供应商页，不是网关的共享供应商；Codex 的页面先切到 Codex 再打开。
   assert.match(home, /onClick=\{\(\) => onOpenAgent\("codex", "relay"\)\}/);
-  assert.doesNotMatch(home, /route: "gatewayProviders"/);
+  assert.doesNotMatch(home, /route: "gatewayProviders"|精选推荐|赞助商/);
   assert.match(app, /onOpenAgent=\{\(agent, destination\) => void switchTool\(agent, destination \?\? agentEntryRoute\(agent\)\)\}/);
-  // 推荐：置顶位不管几个都上横幅（单条左图右文、多条均分列排）；推荐池的赞助商不能上横幅；其他赞助商全部列出不折叠；同一家去重。卡片上不再单独标「推广」，赞助性质由这一节标题旁的说明交代。
-  assert.match(home, /const heroes = topAds;/);
-  assert.match(home, /const rest = adPool\.filter\(\(ad\) => ad\.type === "sponsor"\);/);
-  assert.match(home, /data-single=\{heroes\.length === 1 \|\| undefined\}/);
-  assert.match(home, /gridTemplateColumns: `repeat\(\$\{heroes\.length\}, minmax\(0, 1fr\)\)`/);
-  assert.match(home, /\{rest\.map\(\(ad\) => \(/);
-  assert.doesNotMatch(home, /showAllAds|rest\.slice\(0, 3\)/);
-  assert.match(home, /!topIdentities\.has\(adIdentity\(ad\)\)/);
-  assert.match(home, /\.filter\(\(ad\) => ad\.type === "sponsor"\)/);
-  assert.doesNotMatch(home, /t\("推广"\)/);
-  assert.match(home, /<span>\{t\("赞助商推荐：支持 Codex\+\+ 的服务"\)\}<\/span>/);
-  // 精选卡片不用 button：旧版 WebKit 里 button 做网格项会被大图撑宽、整页错位。
-  assert.match(home, /<div\n\s*className="home-hero"/);
-  assert.doesNotMatch(home, /<button[^>]*className="home-hero"/);
-  assert.match(functionSource("featuredAds"), /filter\(\(ad\) => !isExpiredAd\(ad\)\)/);
 });
 
 test("Codex 经本地服务：沿用上次接入设置（「共享」分页里选的那家换成默认模型），切回直连先预览还原", () => {
@@ -786,10 +765,11 @@ test("Codex 在它自己的窗口里退出后，侧栏 / 顶栏的运行状态�
   assert.match(entry, /invoke<boolean \| null>\("codex_app_running"\)/);
   assert.match(entry, /isCurrent\(\) && typeof running === "boolean" && running !== displayed/);
   assert.match(entry, /await refreshOverview\(true, isCurrent\)/);
-  const lifecycle = readSource("./use-manager-lifecycle.ts");
-  assert.match(lifecycle, /refreshCodexRunning\?\.\(isCurrent\)/);
-  assert.match(lifecycle, /intervalMs: 5_000/);
-  assert.match(lifecycle, /codex\.setVisible\(options\.ready && visible\)/);
+  assert.match(text, /const codexRunningPollMs = 5_000/);
+  assert.match(entry, /codexRunningPollMs, \{ immediate: false \}/);
+  const polling = readSource("./use-polling.ts");
+  assert.match(polling, /if \(running \|\| cancelled \|\| document.visibilityState !== "visible"\) return/);
+  assert.match(polling, /requestRevision === visibilityRevision/);
 });
 
 test("外部启动、没挂载增强脚本的 Codex：健康检查提示并给「重启并挂载」，侧栏停止按钮染色", () => {

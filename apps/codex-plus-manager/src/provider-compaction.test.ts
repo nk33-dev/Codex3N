@@ -22,7 +22,7 @@ function fixture(saved?: ProviderCompaction) {
       const index = cursor++;
       if (!(index in state)) state[index] = typeof initial === "function" ? initial() : initial;
       return [state[index], (value: any) => { state[index] = typeof value === "function" ? value(state[index]) : value; }];
-    } },
+    }, useId: () => "fixture-title", useMemo: (compute: () => unknown) => compute() },
     "react/jsx-runtime": jsxRuntime,
     "react-dom": { createPortal: (node: unknown) => node },
     "lucide-react": { Check: "check", RefreshCw: "refresh", RotateCcw: "reset", X: "x" },
@@ -34,7 +34,10 @@ function fixture(saved?: ProviderCompaction) {
     "./model-windows": windows,
     "./ProviderExtrasDialog": { lookupPublicPrices: async () => ({}) },
     "./gateway-ui": { Avatar: "avatar" },
-    "./use-escape-layer": { useEscapeLayer: () => {} },
+    "./ProviderMetaSyncPanel": { ProviderMetaSyncPanel: "provider-meta-sync" },
+    "./provider-sync-model": { filterModels: (models: unknown[]) => models },
+    "./provider-meta-sync-model": { windowPicks: () => [] },
+    "./use-modal-shell": { useModalShell: () => ({ backdropProps: {}, dialogProps: {}, requestClose() {}, confirmAction() {} }) },
     "./ProviderFormDialog.css": {},
   };
   const source = readFileSync(new URL("./ProviderWindowsDialog.tsx", import.meta.url), "utf8");

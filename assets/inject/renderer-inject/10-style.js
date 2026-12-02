@@ -2124,6 +2124,9 @@
       .codex-plus-skin-card[data-active="true"] { border-color: color-mix(in srgb, var(--codex-plus-success, #10a37f) 55%, transparent); }
       .codex-plus-skin-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; background: color-mix(in srgb, var(--codex-plus-text) 6%, transparent) center / cover no-repeat;
         color: var(--codex-plus-text-secondary); font-size: 22px; font-weight: 600; }
+      .codex-plus-skin-thumb { position: relative; }
+      .codex-plus-skin-thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; visibility: hidden; }
+      .codex-plus-skin-thumb[data-loaded="true"] > img { visibility: visible; }
       .codex-plus-skin-thumb[data-loaded="true"] span { display: none; }
       .codex-plus-skin-card-body { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; min-width: 0; }
       .codex-plus-skin-card-title { overflow: hidden; color: var(--codex-plus-text); font-size: 13px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }

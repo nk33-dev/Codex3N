@@ -1003,7 +1003,7 @@ function inputToCodexExtraArgs(value: string) {
 }
 
 
-async function confirmLightweightMode(dirty: boolean): Promise<boolean> {
+export async function confirmLightweightMode(dirty: boolean): Promise<boolean> {
   return !dirty || appConfirm(t("进入轻量模式会关闭界面，未保存的修改将丢失"), {
     title: t("进入轻量模式"),
     confirmText: t("放弃修改并进入"),

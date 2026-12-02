@@ -25,7 +25,7 @@ test("native predictions is an experimental opt-in shown only on the Codex setti
   }
   assert.ok(EN_PLAIN[item.title]);
   assert.match(EN_PLAIN[item.description], /quota/);
-  assert.match(read("./provider-types.ts"), /codexAppNativePredictions: boolean;/);
+  assert.match(read("./app-types.ts"), /codexAppNativePredictions: boolean;/);
   assert.match(read("./lib/default-settings.ts"), /codexAppNativePredictions: false,/);
 });
 

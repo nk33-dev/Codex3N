@@ -220,11 +220,10 @@ describe("dream skin theme helpers", () => {
     const restoreEnd = app.indexOf("const actionCallbacks = useStableCallbacks", restoreStart);
     const restoreHandler = app.slice(restoreStart, restoreEnd);
     const commandStart = commands.indexOf("pub async fn restore_dream_skin");
-    // 终点锚点用紧随其后的 verify_dream_skin（原锚点 reset_dream_skin_theme 已随死命令清理删除）。
-    const commandEnd = commands.indexOf("pub async fn verify_dream_skin", commandStart);
+    const commandEnd = commands.indexOf("fn dream_skin_market_payload", commandStart);
     // indexOf 找不到时返回 -1，slice 会静默切到文件末尾，哨兵就失效了，所以显式断言。
     assert.ok(commandStart >= 0, "找不到 restore_dream_skin 命令源码");
-    assert.ok(commandEnd > commandStart, "找不到 restore_dream_skin 之后的切片锚点 verify_dream_skin");
+    assert.ok(commandEnd > commandStart, "找不到 restore_dream_skin 之后的市场响应构造函数");
     const restoreCommand = commands.slice(commandStart, commandEnd);
 
     assert.ok(restoreStart > -1 && restoreEnd > restoreStart);

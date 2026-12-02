@@ -147,11 +147,11 @@ test("Claude 删除或清理末页备份后回到最后有效页", async () => {
   }
 });
 
-test("Claude 会话独立导航，不加载 Codex 维护接口", async () => {
+test("Claude 会话有独立页签，不加载 Codex 维护接口", async () => {
   const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /id: "claudeSessions"[^\n]+tool: "claude"/);
-  const loaders = readFileSync(new URL("./manager-loading.ts", import.meta.url), "utf8");
-  assert.match(loaders, /claudeSessions: \[\]/);
+  assert.match(app, /sessionTab === "claude" \? <ClaudeSessionsScreen \/>/);
+  assert.match(app, /if \(sessionsAgent === "codex"\) loads\.push\(refreshLocalSessions/);
+  assert.match(app, /enabled: route === "sessions" && sessionTab === "codex"/);
   const screen = harness();
   screen.render();
   assert.equal(screen.calls.length, 1);

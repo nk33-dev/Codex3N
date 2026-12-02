@@ -8,43 +8,53 @@ const start = source.indexOf("  const deleteLocalSessions = async");
 const end = source.indexOf("  const refreshLiveContextEntries", start);
 const js = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness(results: Array<{status: string; message?: string} | null>, confirmed = true) {
-  const notices: Array<{ message: string; status: string }> = [];
-  let requests = 0, refreshes = 0;
-  const run = new Function("run", "requestDeleteLocalSession", "confirmSessionDelete", "showNotice", "t", "tf", "sessionDeleteSucceeded", "truncateSessionDeletePreview", "refreshLocalSessions", "localSessions", js + "; return deleteLocalSessions;")(
-    (task: () => unknown) => task(), async () => results[requests++], async () => confirmed,
-    (_title: string, message: string, status: string) => notices.push({ message, status }),
+function harness(result: {status: string; message: string; succeeded: number; failed: number; undoToken?: string} | null, confirmed = true) {
+  const notices: Array<{ message: string; status: string; undo?: string }> = [];
+  const requests: unknown[] = [];
+  let refreshes = 0;
+  const run = new Function("run", "call", "appConfirm", "showNotice", "t", "tf", "undoDeleteAction", "truncateSessionDeletePreview", "refreshLocalSessions", "localSessions", js + "; return deleteLocalSessions;")(
+    (task: () => unknown) => task(), async (command: string, payload: unknown) => {
+      assert.equal(command, "delete_local_sessions");
+      requests.push(structuredClone(payload));
+      return result;
+    }, async () => confirmed,
+    (_title: string, message: string, status: string, undo?: string) => notices.push({ message, status, undo }),
     (text: string) => text, (text: string, args: unknown[]) => text.replace(/\{(\d+)\}/g, (_match, index) => String(args[index])),
-    (status: string) => status === "ok" || status === "accepted", (text: string) => text,
+    (token?: string) => token, (text: string) => text,
     async () => { refreshes++; }, { offset: 50 },
   );
-  return { run, notices, requests: () => requests, refreshes: () => refreshes };
+  return { run, notices, requests, refreshes: () => refreshes };
 }
 
 test("批删按外层状态统计，去重且只刷新一次", async () => {
-  const app = harness([{ status: "ok" }, { status: "ok" }]);
+  const app = harness({ status: "ok", message: "已删除 2 个会话。", succeeded: 2, failed: 0 });
   await app.run([{ id: "one" }, { id: "one" }, { id: "two" }]);
-  assert.equal(app.requests(), 2);
+  assert.deepEqual(app.requests, [{ request: { sessions: [
+    { sessionId: "one", title: undefined, dbPath: undefined },
+    { sessionId: "two", title: undefined, dbPath: undefined },
+  ] } }]);
   assert.equal(app.refreshes(), 1);
   assert.match(app.notices[0].message, /已删除 2 个会话/);
 });
 
 test("部分失败保留原因，不把 partial 认作全部成功", async () => {
-  const app = harness([{ status: "ok" }, { status: "failed", message: "文件被占用" }]);
+  const app = harness({ status: "ok", message: "已删除 1 个，失败 1 个：文件被占用", succeeded: 1, failed: 1, undoToken: "backup" });
   await app.run([{ id: "one" }, { id: "two" }]);
   assert.match(app.notices[0].message, /已删除 1 个，失败 1 个/);
   assert.match(app.notices[0].message, /文件被占用/);
   assert.equal(app.notices[0].status, "failed");
+  assert.equal(app.notices[0].undo, "backup");
 });
 
 test("取消批删不会发送请求", async () => {
-  const app = harness([], false);
+  const app = harness(null, false);
   await app.run([{ id: "one" }]);
-  assert.equal(app.requests(), 0);
+  assert.equal(app.requests.length, 0);
 });
 
-test("增强开关统一保留未保存状态，不再自动保存导致栏闪烁", () => {
-  const screen = source.slice(source.indexOf("function EnhanceScreen("), source.indexOf("function DreamSkinScreen("));
+test("增强开关统一保留未保存状态，不再自动保存导致栏闪烁", async () => {
+  const extensions = await readFile(new URL("./ExtensionsPage.tsx", import.meta.url), "utf8");
+  const screen = extensions.slice(extensions.indexOf("export function EnhanceScreen("));
   assert.doesNotMatch(screen, /saveSettingsValue|setPersistedEnhanceFlag/);
   assert.match(screen, /disabled=\{!dirty \|\| actions\.settingsSaving\}/);
   assert.match(screen, /dirty \? t\("有未保存的修改"\)/);

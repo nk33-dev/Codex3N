@@ -2593,8 +2593,8 @@ it("opens Stepwise service settings in the Codex++ settings page, not the manage
 
 describe("Stepwise generation mode contracts", () => {
   it("exposes automatic and manual generation in the Codex settings page", async () => {
-    const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-    const types = await readFile(new URL("./provider-types.ts", import.meta.url), "utf8");
+    const app = readAppSource();
+    const types = await readFile(new URL("./app-types.ts", import.meta.url), "utf8");
     const defaults = await readFile(new URL("./lib/default-settings.ts", import.meta.url), "utf8");
     const renderer = await readFile(
       new URL("../../../assets/inject/renderer-inject.js", import.meta.url),

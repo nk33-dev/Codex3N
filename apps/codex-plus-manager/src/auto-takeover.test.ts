@@ -79,9 +79,10 @@ const payloadSource = () =>
 
 test("auto-takeover reports Windows support consistently with its input collector", () => {
   const source = payloadSource();
-  assert.match(source, /platform_supported: cfg!\(any\(target_os = "macos", windows, target_os = "linux"\)\)/);
-  assert.match(source, /let platform_supported = cfg!\(any\(target_os = "macos", windows, target_os = "linux"\)\)/);
-  assert.ok(appSource.includes('t("自动接管目前只支持 macOS、Windows 和 Linux。")'));
+  assert.match(source, /const PLATFORM_SUPPORTED: bool = cfg!\(any\(target_os = "macos", windows, target_os = "linux"\)\)/);
+  assert.match(source, /platform_supported: PLATFORM_SUPPORTED/);
+  assert.match(source, /let platform_supported = PLATFORM_SUPPORTED/);
+  assert.ok(appSource.includes('!state.platformSupported ? t("当前系统不支持自动接管。")'));
 });
 
 test("auto-takeover status fields stay aligned with the Rust payload", () => {

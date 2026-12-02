@@ -56,6 +56,6 @@ test("reported usage compaction has one default-off App and CLI builtin setting 
   assert.match(item.description, /旧会话首次响应前.*原估算/);
   const builtins = read("../../../assets/inject/renderer-inject/96-builtin-extensions.js");
   assert.match(builtins, /\{ id: "reported-usage-compaction", name: "按上报用量判断压缩（实验）" \}/);
-  assert.match(read("./provider-types.ts"), /codexAppReportedUsageCompaction: boolean;/);
+  assert.match(read("./app-types.ts"), /codexAppReportedUsageCompaction: boolean;/);
   assert.match(read("./lib/default-settings.ts"), /codexAppReportedUsageCompaction: false,/);
 });

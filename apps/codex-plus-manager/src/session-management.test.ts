@@ -139,7 +139,7 @@ test("search and pagination retain selected sessions, and cancelled deletion kee
   tree = f.render();
   assert.equal(button(tree, "全选当前列表").props.disabled, true);
   f.timers();
-  tree = f.render({ sessions: { sessions: [session("third", "/projects/alpha")], totalCount: 1, hasMore: false, offset: 0, limit: 2 } });
+  tree = f.render({ sessions: { sessions: [session("third", "/projects/alpha")], query: "third", totalCount: 1, hasMore: false, offset: 0, limit: 2 } });
   button(tree, "全选当前列表").props.onClick();
   tree = f.render(); button(tree, "删除已选 (3)").props.onClick();
   await flushActions();
@@ -285,9 +285,10 @@ test("盘符大小写统一成大写，c:\\ 与 C:\\ 归为同一个项目（#29
   // 只动盘符；路径其余部分以及非盘符开头的路径保持原样。
   assert.equal(normalizeProjectPath("/users/me/app"), "/users/me/app");
   assert.equal(normalizeProjectPath("ab:/x"), "ab:/x");
-  const groups = sessionGroups([session("claude", "c:\\Work\\app"), session("codex", "C:\\Work\\app")], "project");
+  const groups = sessionGroups([session("claude", "c:\\Work\\app"), session("codex", "C:\\WORK\\App")], "project", Date.now(), [{ path: "c:/work/app", count: 10 }]);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].path, "C:/Work/app");
+  assert.equal(groups[0].total, 10);
 });
 
 test("search and archive filters go to the backend: search is debounced, the archive view switches bulk actions", async () => {
@@ -300,13 +301,13 @@ test("search and archive filters go to the backend: search is debounced, the arc
   const toolbar = nodes(tree).find((node) => node.type === "CxToolbar")!;
   toolbar.props.onQuery("al"); toolbar.props.onQuery("alpha  ");
   assert.deepEqual(calls, [], "输入时不立即请求");
-  await new Promise((resolve) => setTimeout(resolve, 350));
+  f.timers();
   assert.deepEqual(calls, [[0, { query: "alpha", archived: false }]], "停止输入后只按最后的词请求一次");
 
   tree = f.render();
   button(tree, "已归档").props.onClick();
   assert.deepEqual(calls.at(-1), [0, { query: "alpha", archived: true }]);
-  tree = f.render({ sessions: { sessions: [{ ...session("old", "/projects/alpha"), archived: true }], totalCount: 1, hasMore: false, offset: 0, limit: 2, archived: true } });
+  tree = f.render({ sessions: { sessions: [{ ...session("old", "/projects/alpha"), archived: true }], query: "alpha", totalCount: 1, hasMore: false, offset: 0, limit: 2, archived: true } });
   assert.ok(nodes(tree).some((node) => node.type === "CxRow" && text(node.props.badges) === "已归档"));
   button(tree, "选择多个…").props.onClick(); tree = f.render();
   assert.equal(nodes(tree).some((node) => node.type === "button" && text(node) === "归档已选"), false);

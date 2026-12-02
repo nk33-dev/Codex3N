@@ -174,7 +174,6 @@ export const defaultSettings: BackendSettings = {
   claudeAppLocalization: true,
   codexAppTypingEffect: "off",
   codexAppLowPower: false,
-  codexAppServiceTierControls: false,
   codexAppImageOverlayEnabled: false,
   codexAppImageOverlayPath: "",
   codexAppImageOverlayOpacity: 35,

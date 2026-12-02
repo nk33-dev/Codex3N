@@ -101,7 +101,7 @@ test("宿主路由在管理器登记，每个动作调管理器微信页同一�
   // 设置只合并白名单字段；改完通知管理器界面重新读取。
   assert.match(bridge, /page::apply_page_settings\(&mut settings, patch\)\?;/);
   assert.match(bridge, /notify_external_settings_change\(\)/);
-  assert.match(bridge, /"setWeixinFocus" => tokio::task::spawn_blocking\(move \|\| \{\s*codex_plus_core::remote_control::bridge_route\(&payload\)\?/);
+  assert.match(bridge, /"setWeixinFocus" => \{\s*tokio::task::spawn_blocking\(move \|\| \{\s*codex_plus_core::remote_control::bridge_route\(&payload\)\?/);
   // 页面拿不到登录凭据。
   assert.doesNotMatch(await read("../../../crates/codex-plus-core/src/connect/page.rs"), /"weixinConnectToken":/);
 });

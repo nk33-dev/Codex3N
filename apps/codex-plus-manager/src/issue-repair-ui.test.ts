@@ -36,8 +36,8 @@ test("active ProjectSessionPage owns repair panel and enabled actions call exist
   const walk = (node: ts.Node) => { if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(app) === "ProjectSessionPage") panels.push(node); ts.forEachChild(node, walk); };
   walk(app);
   assert.equal(panels.length, 1);
-  assert.ok(panels[0].attributes.properties.some((attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(app) === "repairPanel" && attribute.initializer?.getText(app).includes("<SessionMaintenance")));
-  const fn = app.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "SessionMaintenance");
+  assert.ok(panels[0].attributes.properties.some((attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(app) === "repairPanel" && attribute.initializer?.getText(app).includes("<SessionRepairPanel")));
+  const fn = app.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "SessionRepairPanel");
   assert.ok(fn);
   const saveActions = app.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "SettingsSaveActions");
   assert.ok(saveActions);
@@ -66,7 +66,7 @@ test("active ProjectSessionPage owns repair panel and enabled actions call exist
     threadModelFollowItem: enhancementItem("threadModelFollowSwitchEnabled"),
     keepProjectsItem: enhancementItem("keepProjectsWithoutAccount"),
   });
-  vm.runInContext(ts.transpileModule(fn.getText(app) + "\n" + saveActions.getText(app), { compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", jsxFragmentFactory: "fragment", target: ts.ScriptTarget.ES2022 } }).outputText, context);
+  vm.runInContext(ts.transpileModule([fn, saveActions].map((node) => node!.getText(app).replace(/^export /, "")).join("\n"), { compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", jsxFragmentFactory: "fragment", target: ts.ScriptTarget.ES2022 } }).outputText, context);
   let synced = 0; let repaired = 0; let saved = 0; let recovered = 0;
   const targets: string[] = []; const drafts: any[] = [];
   const props = { dirty: true, form: { providerSyncEnabled: false }, providerSyncProgress: { active: false, percent: 0 }, sessionIndexRepairActive: false,
@@ -79,8 +79,8 @@ test("active ProjectSessionPage owns repair panel and enabled actions call exist
   const nodes: any[] = [];
   const collect = (node: any) => { if (!node || typeof node !== "object") return; if (Array.isArray(node)) return node.forEach(collect); nodes.push(node); node.children?.forEach(collect); };
   const render = (nextProps: any) => {
-    cursor = 0; let tree = context.SessionMaintenance(nextProps);
-    while (effects.length) { effects.shift()!(); cursor = 0; tree = context.SessionMaintenance(nextProps); }
+    cursor = 0; let tree = context.SessionRepairPanel(nextProps);
+    while (effects.length) { effects.shift()!(); cursor = 0; tree = context.SessionRepairPanel(nextProps); }
     nodes.length = 0; collect(tree); return tree;
   };
   let tree = render(props);

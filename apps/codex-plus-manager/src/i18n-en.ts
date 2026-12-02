@@ -3893,6 +3893,7 @@ export const EN_PLAIN: Record<string, string> = {
   "自动压缩比例需大于 0%、不超过 100%，最多 6 位小数": "Compaction ratios must be above 0% and at most 100%, with up to 6 decimal places",
   "进入轻量模式会关闭界面，未保存的修改将丢失": "Lightweight mode closes the UI. Unsaved changes will be lost",
   "进入轻量模式": "Enter lightweight mode",
+  "轻量模式": "Lightweight mode",
 
   "放弃修改并进入": "Discard changes and enter",
 

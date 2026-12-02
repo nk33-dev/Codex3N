@@ -554,13 +554,8 @@ impl SQLiteStorageAdapter {
         SessionRef::new(id, row_title.unwrap_or_else(|| title.to_string())).ok()
     }
 
-    /// 用量栏专用的 rollout 解析：命中缓存且文件仍在时不打开数据库。
-    ///
-    /// 用量栏运行中每 1.2 秒请求一次，原先每次都要开连接、查 schema、查路径。
-    /// 会话的 rollout 路径创建后就不变；文件被删或移走时 `is_file` 失败，回落到查库。
-    /// 解析会话对应的 rollout 文件。
-    ///
-    /// 任一候选库找到有效文件就返回；全部失败时将各库原因合并到 `Unavailable`。
+    /// 用量栏每隔一两秒取一次 rollout。命中已验证的数据库路径时跳过查库，
+    /// 文件移走后重新查询。没有 threads 行的本机会话则按标准目录和文件头查找。
     fn codex_thread_rollout(&self, session: &SessionRef) -> anyhow::Result<CodexThreadRollout> {
         let thread_id = normalize_codex_thread_id(&session.session_id);
         if session
@@ -569,6 +564,17 @@ impl SQLiteStorageAdapter {
             .is_some_and(|host| host != "local")
         {
             anyhow::bail!("远程会话不读取本机 rollout");
+        }
+        let cache_key = RolloutPathKey::Database(self.allowed_db_paths.clone(), thread_id.clone());
+        if let Some(rollout) = cached_rollout_path(&cache_key)
+            && rollout.is_file()
+            && File::open(&rollout).is_ok()
+        {
+            return Ok(CodexThreadRollout::Ready {
+                thread_id,
+                rollout_path: rollout.to_string_lossy().into_owned(),
+                rollout,
+            });
         }
         let mut errors = Vec::new();
         let mut missing = Vec::new();
@@ -625,6 +631,7 @@ impl SQLiteStorageAdapter {
                 match fs::metadata(&rollout) {
                     Ok(metadata) if metadata.is_file() => match File::open(&rollout) {
                         Ok(_) => {
+                            remember_rollout_path(cache_key, &rollout);
                             return Ok(CodexThreadRollout::Ready {
                                 thread_id,
                                 rollout_path: view,
@@ -649,11 +656,7 @@ impl SQLiteStorageAdapter {
                 errors.join("; ")
             );
         }
-        if session
-            .host_id
-            .as_deref()
-            .is_none_or(|host| host == "local")
-            && let Some(id) = crate::whale_usage::normalize_session_id(&thread_id)
+        if let Some(id) = crate::whale_usage::normalize_session_id(&thread_id)
             && let Some(rollout) = remembered_session_rollout(self.session_rollout_roots(), &id)
         {
             return Ok(CodexThreadRollout::Ready {
@@ -1296,42 +1299,47 @@ fn find_session_rollout(
     None
 }
 
-/// 没有 threads 行的会话按目录查找 rollout，找到的路径按「查找根 + 会话 id」记住。
-///
-/// 用量状态栏每一两秒问一次，不记的话每次都要重新遍历会话目录。
-/// 记住的路径每次仍核对文件头：文件被删、挪走或换成别的会话后重新查找。
-/// 没找到的不记，会话稍后落盘就能找到。
-fn remembered_session_rollout(roots: Vec<PathBuf>, thread_id: &str) -> Option<PathBuf> {
-    type Found = std::collections::BTreeMap<(Vec<PathBuf>, String), PathBuf>;
-    static FOUND: std::sync::Mutex<Found> = std::sync::Mutex::new(Found::new());
-    const LIMIT: usize = 256;
-    let key = (roots, thread_id.to_string());
-    let remembered = FOUND
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum RolloutPathKey {
+    Database(Vec<PathBuf>, String),
+    SearchRoots(Vec<PathBuf>, String),
+}
+
+type RolloutPaths = std::collections::BTreeMap<RolloutPathKey, PathBuf>;
+static ROLLOUT_PATHS: std::sync::Mutex<RolloutPaths> = std::sync::Mutex::new(RolloutPaths::new());
+
+fn cached_rollout_path(key: &RolloutPathKey) -> Option<PathBuf> {
+    ROLLOUT_PATHS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key)
-        .cloned();
-    if let Some(path) = remembered
+        .get(key)
+        .cloned()
+}
+
+fn remember_rollout_path(key: RolloutPathKey, path: &Path) {
+    const LIMIT: usize = 256;
+    let mut cache = ROLLOUT_PATHS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= LIMIT && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, path.to_path_buf());
+}
+
+/// 目录查找命中缓存后仍检查文件头，防止同一路径被替换成另一段会话。
+fn remembered_session_rollout(roots: Vec<PathBuf>, thread_id: &str) -> Option<PathBuf> {
+    let key = RolloutPathKey::SearchRoots(roots.clone(), thread_id.to_string());
+    if let Some(path) = cached_rollout_path(&key)
         && rollout_header_matches(&path, thread_id)
     {
         return Some(path);
     }
-    let found = find_session_rollout(key.0.clone(), thread_id, |path| {
+    let found = find_session_rollout(roots, thread_id, |path| {
         rollout_header_matches(path, thread_id)
     });
-    let mut cache = FOUND
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match &found {
-        Some(path) => {
-            if cache.len() >= LIMIT {
-                cache.clear();
-            }
-            cache.insert(key, path.clone());
-        }
-        None => {
-            cache.remove(&key);
-        }
+    if let Some(path) = &found {
+        remember_rollout_path(key, path);
     }
     found
 }

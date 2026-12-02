@@ -222,7 +222,6 @@ export type BackendSettings = WhaleBalanceSettings & {
   claudeAppLocalization: boolean;
   codexAppTypingEffect: "off" | "rainbow" | "fireworks" | "stars";
   codexAppLowPower: boolean;
-  codexAppServiceTierControls: boolean;
   codexAppImageOverlayEnabled: boolean;
   codexAppImageOverlayPath: string;
   codexAppImageOverlayOpacity: number;

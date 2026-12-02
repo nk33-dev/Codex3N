@@ -6829,6 +6829,7 @@ select {
   padding: 0 12px;
 }
 
+/* ── 页面分区和局部控件 ── */
 .prompt-context-fold > .relay-fold-summary {
   min-height: 28px;
   padding: 0;

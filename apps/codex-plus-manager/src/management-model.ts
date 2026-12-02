@@ -23,7 +23,7 @@ export function matchesManagementQuery(values: string[], query: string): boolean
  * 项目路径的分组 / 展示形式：统一分隔符、去掉末尾斜杠，保留大小写与空格。
  * Windows 上 Codex 记录的 cwd 可能带长路径前缀（`\\?\C:\...`、`\\?\UNC\srv\share`），
  * 直接换斜杠会显示成 `//?/C:/...`，还会和不带前缀的同一目录分成两组（#2791）。
- * 这里去掉前缀；后端 normalized_project_path 用同一规则按项目查询会话。
+ * 这里去掉前缀，同时保留可阅读的大小写。查询和分组另用 projectPathKey。
  */
 export function normalizeProjectPath(cwd: string): string {
   const path = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -31,6 +31,11 @@ export function normalizeProjectPath(cwd: string): string {
   const plain = /^\/\/[?.]\/[A-Za-z]:(?:\/|$)/.test(path) ? path.slice(4) : path;
   // 盘符统一大写：VS Code 里起的 Claude Code 等会把 cwd 记成 `c:\…`，和 Codex 的 `C:\…` 是同一个目录（#2937）。
   return /^[a-z]:(?:\/|$)/.test(plain) ? plain[0].toUpperCase() + plain.slice(1) : plain;
+}
+export function projectPathKey(cwd: string): string {
+  const path = normalizeProjectPath(cwd);
+  const windows = /^[A-Z]:(?:\/|$)/.test(path) || /^\/\/(?![?.]\/)/.test(path);
+  return windows ? path.toLowerCase() : path;
 }
 /**
  * 按项目或按时间分组。`label` 在按时间分组和「未知目录」时是待翻译的中文文案（`translatable` 为 true），
@@ -41,12 +46,12 @@ export function sessionGroups(sessions: ManagedSession[], mode: "project" | "tim
   const today = new Date(now); today.setHours(0, 0, 0, 0);
   const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
   const week = new Date(today); week.setDate(week.getDate() - ((week.getDay() + 6) % 7));
-  const totals = new Map(projects.map((project) => [project.path, project.count]));
+  const totals = new Map(projects.map((project) => [projectPathKey(project.path), project.count]));
   const groups = new Map<string, { key: string; label: string; translatable: boolean; path: string; total?: number; sessions: ManagedSession[] }>();
   for (const session of sorted) {
     const path = normalizeProjectPath(session.cwd);
     const timestamp = session.updatedAtMs ?? 0;
-    const key = mode === "project" ? path : timestamp >= +today ? "today" : timestamp >= +yesterday ? "yesterday" : timestamp >= +week ? "week" : "earlier";
+    const key = mode === "project" ? projectPathKey(path) : timestamp >= +today ? "today" : timestamp >= +yesterday ? "yesterday" : timestamp >= +week ? "week" : "earlier";
     if (!groups.has(key)) {
       const name = mode === "project" ? path.split("/").at(-1) || "" : "";
       groups.set(key, {
@@ -54,7 +59,7 @@ export function sessionGroups(sessions: ManagedSession[], mode: "project" | "tim
         label: mode === "project" ? name || "未知目录" : ({ today: "今天", yesterday: "昨天", week: "本周", earlier: "更早" }[key] || "更早"),
         translatable: mode !== "project" || !name,
         path: mode === "project" ? path : "",
-        total: mode === "project" ? totals.get(path) : undefined,
+        total: mode === "project" ? totals.get(key) : undefined,
         sessions: [],
       });
     }

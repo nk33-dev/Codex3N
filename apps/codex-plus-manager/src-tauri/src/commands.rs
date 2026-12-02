@@ -8547,8 +8547,8 @@ fn persist_provider_sync_selection(provider: &str) {
 }
 
 #[tauri::command]
-pub async fn refresh_script_market() -> CommandResult<ScriptMarketPayload> {
-    match script_market::cached_market_manifest(true).await {
+pub async fn refresh_script_market(force: Option<bool>) -> CommandResult<ScriptMarketPayload> {
+    match script_market::cached_market_manifest(force.unwrap_or(false)).await {
         Ok(manifest) => ok(
             "脚本市场已刷新。",
             script_market_payload_from_manifest(&manifest, "ok", "脚本市场已刷新。"),

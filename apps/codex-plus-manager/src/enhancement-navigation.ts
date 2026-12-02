@@ -1,5 +1,5 @@
 export type EnhancementSection = "stepwise" | "dictation" | "promptEnhance";
-export type EnhancementTab = "general" | EnhancementSection;
+export type EnhancementTab = "rescue" | "general" | EnhancementSection;
 
 export type ManagerNavigationIntent = {
   page: "settings" | "enhance" | "relay" | "pluginMarket" | "weixin" | "sessions";

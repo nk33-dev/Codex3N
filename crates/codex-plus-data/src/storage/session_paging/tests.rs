@@ -669,31 +669,31 @@ fn search_matches_every_word_across_all_pages_and_uses_sidebar_names() {
 fn project_path_identity_matches_frontend_grouping() {
     assert_eq!(
         normalized_project_path(r"C:\Projects\Foo\\"),
-        "C:/Projects/Foo"
+        "c:/projects/foo"
     );
     assert_eq!(normalized_project_path("/Projects/Foo///"), "/Projects/Foo");
     // Windows 长路径前缀不进入项目身份（#2791）。
     assert_eq!(
         normalized_project_path(r"\\?\C:\Projects\Foo\"),
-        "C:/Projects/Foo"
+        "c:/projects/foo"
     );
     assert_eq!(
         normalized_project_path(r"\\?\UNC\server\share\Foo"),
         normalized_project_path(r"\\server\share\Foo")
     );
-    assert_eq!(normalized_project_path(r"\\?\C:\"), "C:");
+    assert_eq!(normalized_project_path(r"\\?\C:\"), "c:");
     assert_eq!(
         normalized_project_path(r"\\?\UNC\srv\share\Foo"),
-        "//srv/share/Foo"
+        "//srv/share/foo"
     );
     assert_eq!(
         normalized_project_path(r"\\?\Volume{abc}\Foo"),
         "//?/Volume{abc}/Foo"
     );
-    // 盘符大小写是同一个目录（#2937），其余部分保留大小写和空格。
+    // Windows 路径忽略大小写，POSIX 路径保留大小写和空格。
     assert_eq!(
         normalized_project_path(r"c:\Projects\Foo"),
-        "C:/Projects/Foo"
+        "c:/projects/foo"
     );
     assert_ne!(
         normalized_project_path("/Projects/Foo"),

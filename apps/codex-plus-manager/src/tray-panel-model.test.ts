@@ -44,6 +44,7 @@ test("托盘面板的关闭按钮只收起窗口，退出按钮独立退出 Code
     "./tray-panel-model": { ...trayPanelModel, readStoredTrayTab: () => "home" },
     "./agent-focus-store": { useAgentFocus: () => null },
     "./agent-focus-model": { providersHidden: () => false },
+    "./use-escape-layer": { useEscapeLayer: () => {} },
   };
   const context = vm.createContext({
     React: { createElement: (type: unknown, props: object, ...children: unknown[]) => ({ type, props: { ...props, children } }) },
@@ -57,9 +58,9 @@ test("托盘面板的关闭按钮只收起窗口，退出按钮独立退出 Code
   const nodes = (value: any): Element[] => Array.isArray(value) ? value.flatMap(nodes)
     : value?.props ? [value, ...nodes(value.props.children)] : [];
   const controls = nodes(context.render()).filter(node => node.type === "button");
-  const close = controls.find(node => node.props["aria-label"] === "关闭窗口");
+  const close = controls.find(node => node.props["aria-label"] === "收起面板");
   assert.ok(close);
-  assert.equal(close.props.title, "关闭窗口");
+  assert.equal(close.props.title, "收起面板");
   close.props.onClick();
   assert.deepEqual(calls, [{ command: "tray_panel_action", action: "hide" }]);
   const quit = controls.find(node => node.props.children.includes("退出 Codex++"));
@@ -246,13 +247,13 @@ test("轻量模式（#2677）：面板发请求前先让后端按需重建主窗
   assert.equal(request.match(/await prepareMainWindow\(\);\r?\n\s+await emit\(TRAY_REQUEST_EVENT/g)?.length, 2);
   assert.match(panel, /invoke<boolean>\("main_window_prepare"\)/);
   const app = readAppSource();
-  assert.match(app, /stopListening = unlisten;\r?\n\s+\/\/.*\r?\n\s+void emit\(MAIN_WINDOW_READY_EVENT\)/);
+  assert.match(app, /stopModeRequest = stop;\r?\n\s+\/\/.*\r?\n\s+void emit\(MAIN_WINDOW_READY_EVENT\)/);
   // 面板请求没做完时不释放主窗口。
   assert.match(app, /if \(trayRequestsInFlight\.current === 0\) void invoke\("main_window_release_when_hidden"\)/);
-  const start = app.indexOf("function GlobalSettingsScreen(");
-  const globalSettings = app.slice(start, app.indexOf("\nfunction ", start + 10));
-  assert.match(globalSettings, /轻量模式/);
-  assert.match(app, /invoke<boolean>\("set_lightweight_mode_enabled"/);
+  const globalSettings = read("./SettingsScreens.tsx");
+  assert.match(globalSettings, /const lightweight = useLightweightModeSetting\(dirty\)/);
+  assert.match(globalSettings, /关闭窗口后释放界面内存/);
+  assert.match(globalSettings, /invoke<boolean>\("set_lightweight_mode_enabled"/);
   const lib = read("../src-tauri/src/lib.rs");
   assert.match(lib, /lightweight::main_window_prepare,/);
   assert.match(lib, /lightweight::set_lightweight_mode_enabled,/);
@@ -282,8 +283,8 @@ test("托盘轻量模式复用保存入口，语言更新后仍保留同一个�
   const lightweight = read("../src-tauri/src/lightweight.rs");
   assert.match(lightweight, /crate::sync_lightweight_tray\(&handle\)/);
   assert.match(lightweight, /app\.emit\(MODE_CHANGED_EVENT, enabled\)/);
-  const app = read("./App.tsx");
-  assert.match(app, /listen<boolean>\("codex-plus-lightweight-mode-changed"/);
-  assert.match(app, /revision\.current === requestedAt/);
-  assert.match(app, /return subscribeLanguage\(update\)/);
+  const settings = read("./SettingsScreens.tsx");
+  assert.match(settings, /listen<boolean>\("codex-plus-lightweight-mode-changed"/);
+  assert.match(settings, /revision\.current === requestedAt/);
+  assert.match(read("./App.tsx"), /useSyncExternalStore\(subscribeLanguage, getLanguage, getLanguage\)/);
 });

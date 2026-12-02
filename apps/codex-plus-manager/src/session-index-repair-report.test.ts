@@ -52,7 +52,7 @@ test("frontend recovery reports distinguish pending and every terminal result wi
   const report = source.slice(start, end);
   assert.ok(start >= 0);
   assert.match(report, /role="status"/);
-  assert.match(report, /historyRecoveryStatusLabel\(sessionIndexRepairReport.frontendRecovery, t\)/);
+  assert.match(report, /t\(historyRecoveryStatusLabel\(sessionIndexRepairReport\.frontendRecovery\)\)/);
   assert.match(report, /frontendRecovery\.loadedPages/);
   assert.match(report, /frontendRecovery\.metadataPages/);
   assert.doesNotMatch(report, /repairedItems|scannedFiles/);

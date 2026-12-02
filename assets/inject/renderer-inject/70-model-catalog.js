@@ -283,12 +283,11 @@
         codexModelCatalogLoadedAt = codexModelCatalogRuntime.loadedAt = Date.now();
         codexModelCatalogRuntime.retryAt = 0;
         codexModelCatalogRuntime.failure = null;
-      codexModelCatalogRuntime.failures = 0;
+        codexModelCatalogRuntime.failures = 0;
         if (changed) {
           refreshCodexNativeModelQueries();
           codexPlusEmitExtensionEvent("sessionContext/changed");
         }
-        renderCodexPlusMenu();
         syncCodexPlusGroupModelQueries();
         if (changed) {
           window.__codexPlusModelPickerGroupsRuntime?.sync?.();

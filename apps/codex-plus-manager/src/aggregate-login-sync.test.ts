@@ -6,7 +6,8 @@ import { isAggregateProfile, normalizeAggregateDefaultRelayId, normalizeAggregat
 import { clampAggregateRoutePriority, normalizeAggregateRoutes } from "./aggregate-routes.ts";
 
 test("聚合登录同步开关经过回填、标准化和保存镜像后保持选择", async () => {
-  const source = (await readFile(new URL("./relay-profile-editing.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
+  const source = (await Promise.all(["relay-profile-editing.ts", "relay-local-proxy.ts"].map((file) => readFile(new URL(file, import.meta.url), "utf8"))))
+    .join("\n").replace(/^export /gm, "");
   const app = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const names = new Set([
     "hydrateAggregateRelayProfile", "normalizeAggregateConfig", "normalizeAggregateProfilesFromRelayProfiles",

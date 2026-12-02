@@ -64,7 +64,7 @@ test("业务失败和调用失败都保留草稿，后续可以重试", async ()
 });
 
 function detailHarness() {
-  const detail = source.slice(source.indexOf("function RelayProfileDetail("), source.indexOf("function ContextScreen("));
+  const detail = readFileSync(new URL("./RelayEditor.tsx", import.meta.url), "utf8");
   const start = detail.indexOf("  const saveDraft = async");
   const end = detail.indexOf("  const switchDraft", start);
   const body = ts.transpileModule(detail.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -73,11 +73,13 @@ function detailHarness() {
   let saved = 0;
   const actions = { relaySwitching: false };
   const env = {
-    savingDraftRef: saving, mountedRef: mounted, actions, validationError: null, modelRowsError: null,
+    savingDraftRef: saving, mountedRef: mounted, actions, blockingIssue: null,
     setSavingDraft: () => {}, draftWithModelRows: () => ({ id: "supplier" }),
+    proxyChanged: false, proxyUrl: "", savedProxy: { configured: false, url: "" }, promptPrefixChanged: false,
+    hasGatewayExtras: false, poolEntry: null, profileDraftChanged: true,
     isAggregateRelayProfile: () => false, deriveRelayProfileFromFiles: (v: unknown) => v,
     normalizeSettings: (v: unknown) => v, isNew: false, form: {}, profile: { id: "supplier", configContents: "" },
-    updateRelayProfile: () => ({ relayProfiles: [{ id: "supplier" }] }), relaySettingsValidation: () => null,
+    updateRelayProfile: () => ({ relayProfiles: [{ id: "supplier" }] }), relaySettingsValidationForSave: () => null,
     codexBaseUrlFromConfig: () => "", relayFiles: null, isActive: false,
     modelRouteSaveRequiresRestart: () => false,
     onFormChange: () => new Promise(resolve => pending.push(resolve)), onSaved: () => { saved += 1; },

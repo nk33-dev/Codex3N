@@ -53,7 +53,7 @@ import * as AgentCx from "./cx-layout"; // cx-pages:agents：Agent 页面在函�
 import type { Actions, BackendSettings, BuiltinExtension, ScriptMarketItem, ScriptMarketResult, SettingsResult, UserScriptInventory } from "./app-types";
 import type { ManagerExtensionPage, ManagerPageConflict } from "./extension-manager-pages";
 import { isKnownRoute, localServiceRoutes, routeTitle } from "./routes";
-import { clampNumber, SettingsSaveActions, enhancementPlatform, ToggleVisual } from "./app-shared";
+import { clampNumber, enhancementPlatform, ToggleVisual } from "./app-shared";
 
 const SCRIPT_MARKET_REPOSITORY_URL = "https://github.com/BigPizzaV3/CodexPlusPlusScriptMarket";
 
@@ -62,7 +62,6 @@ const SCRIPT_MARKET_REPOSITORY_URL = "https://github.com/BigPizzaV3/CodexPlusPlu
 /// 本地拓展总开关与「下次启动跳过拓展」、恢复默认皮肤。其余内置拓展的开关、语音输入与下一步建议的
 /// 服务配置都只在 Codex 里的 Codex++ 设置页里改。旧的 dreamSkin 路由也落到这一页。
 export function StartupRescueScreen({
-  dirty,
   form,
   onFormChange: applyForm,
   settings,
@@ -70,7 +69,6 @@ export function StartupRescueScreen({
   skinRestartPending,
   actions,
 }: {
-  dirty: boolean;
   form: BackendSettings;
   onFormChange: (value: BackendSettings) => void;
   settings: SettingsResult | null;
@@ -122,12 +120,6 @@ export function StartupRescueScreen({
   const themeName = form.codexAppDreamSkinThemeConfig?.name?.trim() || t("未记录");
   return (
     <div className="settings-page enhance-page sectioned-page cx-enhance-page">
-      <div className="cx-enhance-bar" id="enhance-page-controls">
-        <span className="cx-toolbar-spacer" />
-        <span className="enhance-save-actions cx-enhance-save">
-          <SettingsSaveActions dirty={dirty} actions={actions} />
-        </span>
-      </div>
       <div className="sectioned-body cx-enhance-body">
       {restartLabels.length ? (
         <CxBanner
@@ -1499,6 +1491,7 @@ function StepwiseSettingsPanel({ form, onFormChange, actions }: {
 }
 
 export function EnhanceScreen({
+  rescue,
   dirty,
   activeTab,
   onTabChange,
@@ -1508,6 +1501,7 @@ export function EnhanceScreen({
   onNavigate,
   actions,
 }: {
+  rescue: ReactNode;
   dirty: boolean;
   activeTab: EnhancementTab;
   onTabChange: (tab: EnhancementTab) => void;
@@ -1595,6 +1589,7 @@ export function EnhanceScreen({
     />
   ) : null);
   const tabs: Array<{ value: EnhancementTab; label: string }> = [
+    { value: "rescue", label: t("启动急救") },
     { value: "general", label: t("内置拓展") },
     { value: "dictation", label: t("语音输入") },
     { value: "promptEnhance", label: t("提示词增强") },
@@ -1653,7 +1648,7 @@ export function EnhanceScreen({
           </label>
         ) : <span className="cx-toolbar-spacer" />}
         {/* 总开关：一个紧凑开关，说明放悬停。 */}
-        <label className="feature-toggle enhance-master-switch cx-enhance-master-switch" title={t(masterItem.description)}>
+        {activeTab === "rescue" ? null : <label className="feature-toggle enhance-master-switch cx-enhance-master-switch" title={t(masterItem.description)}>
           <input
             checked={form.enhancementsEnabled}
             onChange={(event) => onFormChange({ ...form, enhancementsEnabled: event.currentTarget.checked })}
@@ -1661,9 +1656,10 @@ export function EnhanceScreen({
           />
           <span><strong>{t(masterItem.title)}</strong></span>
           <ToggleVisual />
-        </label>
+        </label>}
       </div>
-      <div className="sectioned-body cx-enhance-body">
+      <div id="enhance-pane-rescue" role="tabpanel" aria-labelledby="enhance-tab-rescue" hidden={activeTab !== "rescue"}>{rescue}</div>
+      <div className="sectioned-body cx-enhance-body" hidden={activeTab === "rescue"}>
       {restartPending.length ? (
         <CxBanner
           detail={restartPending.map((item) => t(item.title).replace(EXPERIMENTAL_TITLE, "")).join("、")}

@@ -426,7 +426,7 @@ export function App() {
   const theme: Theme = resolveTheme(themePreference, systemDark);
   const navigationRevision = useRef(0);
   const [route, setRouteState] = useState<Route>(() => loadInitialRoute());
-  const [enhancementTab, setEnhancementTab] = useState<EnhancementTab>("general");
+  const [enhancementTab, setEnhancementTab] = useState<EnhancementTab>("rescue");
   // 启动后空闲时把按需加载的页面代码预先读进来：第一次切到这些页面也不用等（见 lazy-page.tsx）。
   useEffect(() => preloadLazyPages(), []);
   // 轮询、事件回调里读当前页用（闭包里的 route 可能是旧的）。
@@ -630,8 +630,8 @@ export function App() {
   const retrySaveSettingsAfterConflict = async <T,>(
     args: Record<string, unknown> | undefined,
     snapshot: BackendSettings | undefined,
+    previous: BackendSettings | undefined,
   ): Promise<T | null> => {
-    const previous = settingsRef.current?.settings;
     if (!snapshot || !previous) return null;
     let latest: SettingsResult;
     try {
@@ -663,12 +663,13 @@ export function App() {
 
   const call = <T,>(command: string, args?: Record<string, unknown>) => {
     const snapshot = args?.settings as BackendSettings | undefined;
+    const previous = command === "save_settings" ? settingsRef.current?.settings : undefined;
     return invoke<T>(command, command === "save_settings"
       ? { ...args, expectedRevision: snapshot?.revision || "" }
       : args).then(async (result) => {
         const response = result as { message?: string };
         if (command === "save_settings" && response?.message?.includes("settings_revision_conflict")) {
-          const recovered = await retrySaveSettingsAfterConflict<T>(args, snapshot);
+          const recovered = await retrySaveSettingsAfterConflict<T>(args, snapshot, previous);
           if (recovered !== null) return recovered;
           // 所有保存调用都保留当前草稿，不能把失败响应当成新表单回填。
           throw new Error(response.message);
@@ -738,10 +739,10 @@ export function App() {
     }
   };
 
-  const refreshOverview = async (silent = false) => {
+  const refreshOverview = async (silent = false, isCurrent = () => true) => {
     const requestSequence = ++overviewRequestSequence.current;
     const result = await run(() => call<OverviewResult>("load_overview"));
-    if (result && requestSequence === overviewRequestSequence.current) {
+    if (result && requestSequence === overviewRequestSequence.current && isCurrent()) {
       // 崩溃检测：进程从运行状态变为停止/失败 → 弹出通知
       const prev = prevLaunchStatusRef.current;
       const current = result.latest_launch?.status;
@@ -776,7 +777,7 @@ export function App() {
         const merged: Record<string, unknown> = { ...credentials, revision: fresh.revision };
         for (const key of [
           "computerUseMode", "computerUseApproval", "computerUsePip",
-          "claudeAppVoiceInput", "claudeAppLocalization", "claudeAppExtensions", "claudeAppComputerUse", "claudeAppBashTimeout", "claudeDesktopLocal",
+          "claudeAppVoiceInput", "claudeAppLocalization", "claudeAppExtensions", "claudeAppComputerUse", "claudeAppBashTimeout", "claudeDesktopLocal", "claudeAppAutoTakeover",
           // 使用模式也要带上：表单留着旧值，下一次整份保存会把刚记下的模式写回去。
           "managerAgentFocus",
           "nativeAuthSelection",
@@ -1130,6 +1131,7 @@ export function App() {
       showResultNotice(t("DreamSkin 社区"), result);
       if (!isSuccessStatus(result.status)) return;
       setPendingDreamSkinCommunity("");
+      setEnhancementTab("rescue");
       setRoute("enhance");
       const themeId = result.installedThemeId?.trim();
       if (themeId) {
@@ -1202,7 +1204,7 @@ export function App() {
     const result = await run(() => call<DeleteLocalSessionsResult>("delete_local_sessions", {
       request: { sessions: uniqueSessions.map((session) => ({ sessionId: session.id, title: session.title, dbPath: session.dbPath })) },
     }));
-    if (result) showNotice(t("批量删除会话"), result.message, result.status, result.succeeded ? undoDeleteAction(result.undoToken) : undefined);
+    if (result) showNotice(t("批量删除会话"), result.message, result.failed ? "failed" : result.status, result.succeeded ? undoDeleteAction(result.undoToken) : undefined);
     await refreshLocalSessions(true, localSessions?.offset ?? 0);
     return true;
   };
@@ -1381,12 +1383,10 @@ export function App() {
   const autoTakeoverVisible = route === "home" || route === "agentSettings";
   const autoTakeoverPolling = autoTakeoverVisible && autoTakeoverOn;
   // 关掉开关或离开页面后，还在路上的那一轮结果不再写回（关开关时状态已清空）。
-  const autoTakeoverPollingRef = useRef(autoTakeoverPolling);
-  autoTakeoverPollingRef.current = autoTakeoverPolling;
   // 状态没变时沿用旧对象，免得每 3 秒整个 App 重渲染；窗口不可见时暂停。
-  usePolling(async () => {
+  usePolling(async (isCurrent) => {
     const result = await invoke<AutoTakeoverResult>("load_auto_takeover_state");
-    if (autoTakeoverPollingRef.current) setAutoTakeoverState((previous) => keepIfSame(previous, result));
+    if (isCurrent()) setAutoTakeoverState((previous) => keepIfSame(previous, result));
   }, 3000, { enabled: autoTakeoverPolling });
   useEffect(() => {
     if (route !== "home" || !autoTakeoverOn) return;
@@ -1399,6 +1399,7 @@ export function App() {
   const navigate = async (target: RouteTarget, { fromSwitch = false }: { fromSwitch?: boolean } = {}) => {
     // 旧 id 在这里换成现在的页面：关于 → 设置并滚到版本与更新；旧版代理设置 → 「连接与供应商」并展开「高级」。
     if (target === "about") setSettingsFocus("app-settings-update");
+    if (target === "dreamSkin") setEnhancementTab("rescue");
     setRelayAdvancedOpen(target === "relayEnvironment");
     // 旧的「概览」（托盘、拓展深链还可能传进来）去掉了：回到当前 Agent 上次停的页面或落脚页。
     // 旧的「共享供应商」页也去掉了：供应商统一在各 Agent 自己的供应商页管理，旧深链按当前 Agent 导向对应页。
@@ -1426,10 +1427,10 @@ export function App() {
   };
 
   /** 进页面时读它要的数据：互不依赖的一起发出，页面用不到的不读。 */
-  const loadRouteData = async (next: Route) => {
+  const loadRouteData = async (next: Route, sessionsAgent = sessionTab) => {
     const loads: Promise<unknown>[] = [];
     const needsSettings: Route[] = ["relay", "multiLaunch", "sessions", "context", "weixin", "settings", "agentSettings", "enhance", "userScripts", "claudeExtensions", "pluginMarket", "gateway", "gatewaySettings"];
-    if (needsSettings.includes(next)) loads.push(refreshSettings(true));
+    if (needsSettings.includes(next) && (next !== "sessions" || sessionsAgent === "codex")) loads.push(refreshSettings(true));
     // 回到会话页时停在原来那一页。
     const sessionsOffset = localSessionsRef.current?.offset ?? 0;
     switch (next) {
@@ -1446,7 +1447,7 @@ export function App() {
         loads.push(refreshRelayFiles(true), refreshMultiLaunchInstances(true));
         break;
       case "sessions":
-        loads.push(refreshLocalSessions(true, sessionsOffset), refreshProviderSyncTargets(true), refreshSessionIndexRepairReport());
+        if (sessionsAgent === "codex") loads.push(refreshLocalSessions(true, sessionsOffset), refreshProviderSyncTargets(true), refreshSessionIndexRepairReport());
         break;
       case "context":
         loads.push(refreshRelayFiles(true), refreshLiveContextEntries(true));
@@ -1494,7 +1495,7 @@ export function App() {
       if (!navigation) return false;
       if (revision !== navigationRevision.current) return true;
       const destination = managerNavigationDestination(navigation);
-      if (destination.route === "enhance") setEnhancementTab(destination.section ?? "general");
+      if (destination.route === "enhance") setEnhancementTab(destination.section ?? "rescue");
       if (destination.route === "enhance" || destination.route === "pluginMarket" || destination.route === "weixin" || destination.route === "sessions") {
         setActiveTool("codex");
       }
@@ -2691,6 +2692,7 @@ export function App() {
   const copyText = async (text: string, message: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      showNotice(t("复制"), message, "ok");
     } catch (error) {
       showNotice(t("复制失败"), stringifyError(error), "failed");
     }
@@ -2727,6 +2729,8 @@ export function App() {
   // 正在处理的快捷面板请求数。轻量模式下主窗口可能是为请求在后台重建的，
   // 请求没做完时不能释放窗口，否则结果回不去（#2677）。
   const trayRequestsInFlight = useRef(0);
+  const lightweightDrafts = useRef(false);
+  lightweightDrafts.current = settingsDirty || relayCommonDirty.current;
   // 主窗口仍隐藏时按轻量模式释放（窗口可见、开关关掉时后端不做任何事）。
   const releaseMainWindowWhenHidden = () => {
     if (trayRequestsInFlight.current === 0) void invoke("main_window_release_when_hidden").catch(() => {});
@@ -2843,6 +2847,8 @@ export function App() {
   useEffect(() => {
     let disposed = false;
     let stopListening: (() => void) | undefined;
+    let stopModeRequest: (() => void) | undefined;
+    let modeRequestPending = false;
     void listen<unknown>(TRAY_REQUEST_EVENT, (event) => {
       const request = parseTrayRequest(event.payload);
       if (disposed || !request) return;
@@ -2856,33 +2862,52 @@ export function App() {
           // 做完仍隐藏就再释放；要显示主窗口的情况（失败、打开某页）后端会取消这次释放。
           releaseMainWindowWhenHidden();
         });
-    }).then((unlisten) => {
+    }).then(async (unlisten) => {
       if (disposed) {
         unlisten();
       } else {
         stopListening = unlisten;
+        const stop = await listen("codex-plus-lightweight-mode-requested", () => {
+          if (disposed || modeRequestPending) return;
+          modeRequestPending = true;
+          void (async () => {
+            const dirty = lightweightDrafts.current || relayCommonDirty.current
+              || Boolean(document.querySelector(".pf-modal, .gw-modal form, .relay-profile-editor, [role=dialog] input, [role=dialog] textarea"));
+            if (dirty) {
+              await invoke("tray_panel_action", { action: "open" });
+              const { confirmLightweightMode } = await import("./SettingsScreens");
+              if (disposed || !(await confirmLightweightMode(true))) return;
+            }
+            if (!disposed) await invoke<boolean>("set_lightweight_mode_enabled", { enabled: true });
+          })().catch((error) => {
+            if (!disposed) showNotice(t("轻量模式"), stringifyError(error), "failed");
+          }).finally(() => { modeRequestPending = false; });
+        });
+        if (disposed) { stop(); return; }
+        stopModeRequest = stop;
         // 告诉后端监听已就绪：轻量模式下快捷面板会等这个信号再把请求发过来（#2677）。
         void emit(MAIN_WINDOW_READY_EVENT).catch(() => {});
       }
-    });
+    }).catch(() => {});
     return () => {
       disposed = true;
       stopListening?.();
+      stopModeRequest?.();
     };
   }, []);
 
   useEffect(() => {
-    if (route !== "sessions") return;
+    if (route !== "sessions" || sessionTab !== "codex") return;
     let disposed = false;
     void call<CommandResult<ProviderSyncPayload>>("load_provider_sync_recovery").then((result) => {
       if (disposed || !result.recoveryJournalPath) return;
       setProviderSyncProgress((current) => current.active ? current : ({ active: false, percent: 0, message: result.message, result }));
     }).catch(() => {});
     return () => { disposed = true; };
-  }, [route, recoveryRefreshRequest]);
+  }, [route, sessionTab, recoveryRefreshRequest]);
 
   // 会话页的索引修复报告、多开页的实例列表：只在对应页面、窗口可见时轮询，数据没变不重渲染。
-  usePolling(() => refreshSessionIndexRepairReport(() => routeRef.current === "sessions"), 15_000, { enabled: route === "sessions" });
+  usePolling((isCurrent) => refreshSessionIndexRepairReport(isCurrent), 15_000, { enabled: route === "sessions" && sessionTab === "codex" });
   usePolling(() => refreshMultiLaunchInstances(true), 3_000, { enabled: route === "multiLaunch" });
 
   useEffect(() => {
@@ -2948,9 +2973,9 @@ export function App() {
   }, [weixinQrPending, weixinQr?.qrContent]);
 
   // 微信页轮询连接状态：静默读，失败不弹提示（等下一轮），状态没变不重渲染。
-  usePolling(async () => {
+  usePolling(async (isCurrent) => {
     const result = await invoke<WeixinConnectStatusResult>("weixin_connect_status");
-    setWeixinStatus((previous) => keepIfSame(previous, result));
+    if (isCurrent()) setWeixinStatus((previous) => keepIfSame(previous, result));
   }, 2_000, { enabled: route === "weixin", immediate: false });
 
   useEffect(() => watchSystemTheme(setSystemDark), []);
@@ -3283,21 +3308,11 @@ export function App() {
   const codexAppRunning = overview?.runtime_health?.codex_app?.status === "running";
   // Codex 可能在它自己的窗口里被退出，既不经过 Codex++ 也不触发窗口聚焦（#2778）。
   // 窗口可见时每 5 秒只查一次进程是否还在，和当前显示不一致再完整刷新概览。
-  useEffect(() => {
-    let disposed = false;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      void invoke<boolean | null>("codex_app_running")
-        .then((running) => {
-          if (!disposed && typeof running === "boolean" && running !== codexAppRunning) void refreshOverview(true);
-        })
-        .catch(() => undefined);
-    }, codexRunningPollMs);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
-  }, [codexAppRunning]);
+  usePolling(async (isCurrent) => {
+    const displayed = codexAppRunning;
+    const running = await invoke<boolean | null>("codex_app_running");
+    if (isCurrent() && typeof running === "boolean" && running !== displayed) await refreshOverview(true, isCurrent);
+  }, codexRunningPollMs, { immediate: false });
   /**
    * 「连接与供应商」页的「经网关」：和「Agent 接入」页打开 Codex 开关同一条命令（save_gateway_binding），
    * 沿用上次的接入设置（默认模型等）；共享供应商是空的或模型不在池里时说明原因并带去对应页面。
@@ -3882,7 +3897,11 @@ export function App() {
             </div>
           ) : null}
           {/* Codex 页签是完整的会话管理，其余页签是各 Agent 的会话列表。 */}
-          {route === "sessions" ? <SessionAgentTabs onChange={setSessionTab} value={sessionTab} /> : null}
+          {route === "sessions" ? <SessionAgentTabs onChange={(next) => {
+            if (next === sessionTab) return;
+            setSessionTab(next);
+            if (next === "codex") void loadRouteData("sessions", next);
+          }} value={sessionTab} /> : null}
           {route === "sessions" && sessionTab !== "codex" ? (
             <div className="mg-page gateway-page">
               <div className="mg-content gw-content">
@@ -3955,25 +3974,22 @@ export function App() {
               onCopyQr={(url) => void copyText(url, t("微信登录链接已复制。"))}
             />
           ) : null}
-          {/* 旧的 dreamSkin 路由（皮肤急救）并进了「启动急救」页；navigate 会把它改写成 enhance，这里兜底。 */}
           {route === "enhance" ? (
             <EnhanceScreen dirty={settingsDirty} activeTab={enhancementTab} onTabChange={setEnhancementTab}
               form={settingsForm} onFormChange={setSettingsForm} builtins={settings?.user_scripts?.builtins ?? []}
-              onNavigate={(next) => void navigate(next)} actions={actions} />
-          ) : null}
-          {route === "dreamSkin" ? (
-            <StartupRescueScreen
-              dirty={settingsDirty}
-              form={settingsForm}
-              onFormChange={setSettingsForm}
-              settings={settings}
-              launchPending={launchPending}
-              skinRestartPending={dreamSkinRestartPending}
-              actions={actions}
+              onNavigate={(next) => void navigate(next)} actions={actions}
+              rescue={<StartupRescueScreen
+                form={settingsForm}
+                onFormChange={setSettingsForm}
+                settings={settings}
+                launchPending={launchPending}
+                skinRestartPending={dreamSkinRestartPending}
+                actions={actions}
+              />}
             />
           ) : null}
-          {route === "userScripts" ? <UserScriptsScreen host="codex" settings={settings} market={scriptMarket} onOpenRescue={() => void navigate("enhance")} onOpenPluginMarket={() => void switchTool("codex", "pluginMarket")} onOpenClaude={() => void switchTool("claude-desktop", "claude")} actions={actions} managerPages={extensionPages} managerPageConflicts={pageOverrideConflicts} /> : null}
-          {route === "claudeExtensions" ? <UserScriptsScreen host="claude" settings={settings} market={scriptMarket} onOpenRescue={() => void navigate("enhance")} onOpenPluginMarket={() => void switchTool("codex", "pluginMarket")} onOpenClaude={() => void switchTool("claude-desktop", "claude")} actions={actions} managerPages={extensionPages} managerPageConflicts={pageOverrideConflicts} /> : null}
+          {route === "userScripts" ? <UserScriptsScreen host="codex" settings={settings} market={scriptMarket} onOpenRescue={() => void navigate("dreamSkin")} onOpenPluginMarket={() => void switchTool("codex", "pluginMarket")} onOpenClaude={() => void switchTool("claude-desktop", "claude")} actions={actions} managerPages={extensionPages} managerPageConflicts={pageOverrideConflicts} /> : null}
+          {route === "claudeExtensions" ? <UserScriptsScreen host="claude" settings={settings} market={scriptMarket} onOpenRescue={() => void navigate("dreamSkin")} onOpenPluginMarket={() => void switchTool("codex", "pluginMarket")} onOpenClaude={() => void switchTool("claude-desktop", "claude")} actions={actions} managerPages={extensionPages} managerPageConflicts={pageOverrideConflicts} /> : null}
           {route === "pluginMarket" ? (
             <PluginMarketScreen
               configEntries={pluginConfigEntries}

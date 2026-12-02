@@ -127,7 +127,7 @@ test("Codex 远程控制页的钉钉与飞书通知：经 /remote-control/robots
   assert.ok(!extensionApi.includes(`"/remote-control/robots"`), "不开放给拓展");
   assert.match(core, /pub async fn robots_bridge_route[\s\S]*?if !HOSTED\.load/, "bridge 不在管理器进程里时不放行");
   assert.match(core, /chat_notifications::dispatch\(action, provider, update\)\.await/);
-  assert.match(commands, /rc::chat_notifications::dispatch\(&action, provider, update\)\.await/, "管理器命令也走同一份分发");
+  assert.match(commands, /rc::chat_notifications::dispatch\(&action, provider, update\)\s*\.await/, "管理器命令也走同一份分发");
   for (const action of ["status", "save", "clear", "test"]) {
     assert.ok(robots.includes(`("${action}", `), `后端缺少动作 ${action}`);
     assert.ok(pageSource.includes(`"${action}"`), `Codex 页面缺少动作 ${action}`);

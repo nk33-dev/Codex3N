@@ -247,7 +247,7 @@ test("通用配置页有未保存的修改时，返回列表和侧栏切页都�
   const closed: boolean[] = [];
   const relayCommonDirty = { current: true };
   const setRoute = vm.runInNewContext(compile(`(${appInitializer("setRoute")})`), {
-    ...translate, appConfirm, relayCommonDirty,
+    ...translate, appConfirm, relayCommonDirty, navigationRevision: { current: 0 },
     useCallback: (fn: unknown) => fn,
     setRelayCommonOpen: (open: boolean) => closed.push(open), setRouteState: (route: string) => routes.push(route),
   });

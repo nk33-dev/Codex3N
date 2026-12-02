@@ -397,6 +397,7 @@ function catalogLoaderRuntime(read: () => Promise<unknown>, now: () => number,
     "renderCodexPlusMenu", "scheduleCodexModelWhitelistRefresh", `
     const codexPlusBackendSettingsLoaded = false;
     const codexPlusModelUnlockEnabled = () => false, findCodexQueryClient = () => null;
+    const codexPlusEmitExtensionEvent = () => {};
     ${runtimeSource("previousCodexModelCatalogRuntime", "codexModelCatalog",
       "codexModelCatalogLoadedAt", "codexModelCatalogPromise", "codexModelCatalogRevision",
       "codexModelCatalogRuntime", "patchModelJsonResponse", "patchStatsigModelDynamicConfig",

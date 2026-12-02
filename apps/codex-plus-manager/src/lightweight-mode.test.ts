@@ -111,6 +111,8 @@ test("后台启动跳过主窗口，托盘开启先通知主界面确认", () =>
   const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
   assert.match(lib, /if !lightweight::enabled\(\) \{\s*build_main_window/);
   assert.match(lib, /lightweight::request_from_tray\(app\)/);
-  assert.match(source, /listen\("codex-plus-lightweight-mode-requested"/);
+  const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /listen\("codex-plus-lightweight-mode-requested"/);
+  assert.match(app, /dirty\)[\s\S]*?confirmLightweightMode\(true\)[\s\S]*?"set_lightweight_mode_enabled"/);
   assert.match(lib, /#\[cfg\(all\(windows, debug_assertions\)\)\][\s\S]*?CODEX_PLUS_MANAGER_TEST_DEBUG_PORT/);
 });

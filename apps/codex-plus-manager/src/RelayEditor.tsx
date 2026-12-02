@@ -554,6 +554,12 @@ export function RelayProfileDetail({
   const [doctorRunning, setDoctorRunning] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const savingDraftRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [aggregateMode, setAggregateMode] = useState<AggregateMode | null>(() => {
     if (!isAggregateRelayProfile(profile)) return null;
     if (!isNew) return profile.aggregate?.modelAggregationEnabled === true ? "model" : "provider";
@@ -667,7 +673,7 @@ export function RelayProfileDetail({
   // 交给上面的行编辑守卫：有未保存行改动时，外部变化不覆盖模型行。
   unsavedRowEditsRef.current = hasUnsavedModelChanges;
   const saveDraft = async () => {
-    if (savingDraft) return;
+    if (savingDraftRef.current || actions.relaySwitching || !mountedRef.current) return;
     // 配置有误不再静默 return：把原因弹出来（按钮也不再因此禁用，见头部那一行提示）。
     if (isNew && isAggregateRelayProfile(draft) && aggregateMode === null) {
       void actions.showMessage(t("保存供应商"), t("先选择聚合类型（模型聚合 / 故障转移）再保存。"), "failed");
@@ -677,6 +683,7 @@ export function RelayProfileDetail({
       void actions.showMessage(t("保存供应商"), blockingIssue, "failed");
       return;
     }
+    savingDraftRef.current = true;
     setSavingDraft(true);
     // 代理决定这个供应商是否经本地代理转发：先按改后的代理重算配置文件，写入失败或取消时还原。
     const proxyConfiguredNow = Boolean(proxyUrl.trim()) || (savedProxy.configured && !savedProxy.url.trim());
@@ -707,6 +714,7 @@ export function RelayProfileDetail({
       if (requiresRestart && !(await appConfirm(t("此请求设置需要启动本地协议代理。保存后将立即重启 Codex，使设置安全生效。是否继续？"), { title: t("需要重启 Codex"), confirmText: t("保存并重启") }))) {
         return;
       }
+      if (!mountedRef.current) return;
       // 代理、前缀稳定层单独存：先写它们，失败就停下，不留一半。
       if (proxyChanged) {
         const result = await invoke<{ status: string; message: string; proxyUrl?: string; configured?: boolean }>("set_relay_proxy", { profileId: normalizedDraft.id, proxyUrl });
@@ -762,14 +770,14 @@ export function RelayProfileDetail({
         setSavedLimits({ rpm: limitRpm, concurrency: limitConcurrency });
       }
       if (!isNew && !profileDraftChanged && (gatewayPriceChanged || gatewayProxyChanged || limitsChanged)) {
-        onSaved?.();
+        if (mountedRef.current) onSaved?.();
         return;
       }
       const savedSettings = await onFormChange(next);
-      if (!savedSettings) return;
+      if (!savedSettings || !mountedRef.current) return;
       if (requiresRestart) {
         const restarted = await actions.restart(true);
-        if (!restarted) return;
+        if (!restarted || !mountedRef.current) return;
         onSaved?.();
         return;
       }
@@ -778,13 +786,14 @@ export function RelayProfileDetail({
       if (isActive && savedSettings.relayProfilesEnabled && relayProfileUsesLiveFiles(savedProfile)) {
         await actions.switchRelayProfile(savedSettings, savedSettings.activeRelayId);
       }
-      onSaved?.();
+      if (mountedRef.current) onSaved?.();
     } catch (error) {
       void actions.showMessage(t("保存供应商"), errorText(error), "failed");
     } finally {
       // 没写成代理（校验没过、取消重启、写入失败）：把按新代理算的状态还原。
       if (!proxySaved) setIndependentProxyConfigured(profile.id, savedProxy.configured);
-      setSavingDraft(false);
+      savingDraftRef.current = false;
+      if (mountedRef.current) setSavingDraft(false);
     }
   };
   const switchDraft = () => {

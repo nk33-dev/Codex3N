@@ -11,23 +11,26 @@ export type PollingOptions = {
  * 按间隔静默轮询：上一轮跑完才排下一轮，窗口不可见（最小化、藏到托盘）时跳过，
  * 重新可见时立刻补一轮。任务抛错只吞掉，保留上一轮的数据。
  */
-export function usePolling(task: () => unknown, intervalMs: number, { enabled = true, immediate = true }: PollingOptions = {}) {
+export function usePolling(task: (isCurrent: () => boolean) => unknown, intervalMs: number, { enabled = true, immediate = true }: PollingOptions = {}) {
   const taskRef = useRef(task);
   taskRef.current = task;
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let visibilityRevision = 0;
     let running = false;
     let timer: number | undefined;
     const run = async () => {
       if (running || cancelled || document.visibilityState !== "visible") return;
+      const requestRevision = visibilityRevision;
       running = true;
       try {
-        await taskRef.current();
+        await taskRef.current(() => !cancelled && requestRevision === visibilityRevision && document.visibilityState === "visible");
       } catch {
         // 静默轮询：失败时等下一轮。
       } finally {
         running = false;
+        if (!cancelled && requestRevision !== visibilityRevision && document.visibilityState === "visible") void run();
       }
     };
     const schedule = () => {
@@ -38,6 +41,7 @@ export function usePolling(task: () => unknown, intervalMs: number, { enabled = 
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") void run();
+      else visibilityRevision++;
     };
     if (immediate) void run();
     schedule();

@@ -163,7 +163,7 @@ function SkillRowView({ skill: s, busy, update, conflict, guarded, codexToggleSa
 const SkillRow = memo(SkillRowView);
 
 /**
- * Skills 数据的读取与缓存：先读本地已安装清单并画出来，再在后台刷新仓库目录（发现）。
+ * Skills 进入时只读本地已安装清单，仓库目录在用户点击刷新时下载。
  * 离开页面再回来先用上次的结果（skillPageCache），30 秒内不重复扫描本地；后台操作结束后重读本地。
  * 返回的 dataRequest / applyCurrentPayload 供页面上的写操作按请求序号丢弃过期结果。
  */
@@ -178,7 +178,6 @@ function useSkillsData(notify: Notify) {
   const dataRequest = useRef(0);
   const localReload = useRef<{ pending: Promise<void> | null; dirty: boolean }>({ pending: null, dirty: false });
   const [loading, setLoading] = useState(false);
-  const [initialLocalLoaded, setInitialLocalLoaded] = useState(false);
   const [refreshingCatalog, setRefreshingCatalog] = useState(() => !!skillPageCache.catalogPending);
   // 读取失败的原因：手上还没有任何数据时页面显示它和「重试」，不混进「没有匹配的 Skill」。
   const [loadError, setLoadError] = useState("");
@@ -288,32 +287,13 @@ function useSkillsData(notify: Notify) {
     }
   };
   useEffect(() => {
-    let active = true;
     mounted.current = true;
     skillPageCache.mounted++;
-    const catalogPending = skillPageCache.catalogPending;
-    if (catalogPending) void load("refresh_skill_catalog", true);
+    if (skillPageCache.catalogPending) void load("refresh_skill_catalog", true);
     else setRefreshingCatalog(false);
-    void (async () => {
-      await load("list_installed_skills", true);
-      const pending = skillPageCache.localPending;
-      if (active && pending) {
-        try { await pending; }
-        catch (error) { if (mounted.current) await notify("Skills", String(error), "failed"); }
-      }
-      if (active && !catalogPending) setInitialLocalLoaded(true);
-    })();
-    return () => { active = false; mounted.current = false; skillPageCache.mounted--; dataRequest.current++; };
+    void load("list_installed_skills", true);
+    return () => { mounted.current = false; skillPageCache.mounted--; dataRequest.current++; };
   }, []);
-  useEffect(() => {
-    if (!initialLocalLoaded) return;
-    // 本地结果提交并绘制后再启动首次发现，避免新请求使尚未提交的本地结果失效。
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
-      timer = setTimeout(() => void load("refresh_skill_catalog", true), 0);
-    });
-    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
-  }, [initialLocalLoaded]);
   useEffect(() => skillBatchRegistry.subscribeSettled((owner, batchProgress) => {
     if (mounted.current && owner !== batchOwner.current && !batchProgress) return reloadLocal();
   }), []);
@@ -325,6 +305,7 @@ export function SkillsPage({ notify }: { notify: Notify }) {
   const [tab, setTab] = useState<"discover" | "installed">("installed");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const operationPending = useRef(false);
   const batchOperations = useSyncExternalStore(skillBatchRegistry.subscribe, skillBatchRegistry.getSnapshot, skillBatchRegistry.getSnapshot);
   const updates = useSyncExternalStore(skillBatchRegistry.subscribeUpdates, skillBatchRegistry.getUpdates, skillBatchRegistry.getUpdates);
   const updateFailures = useSyncExternalStore(skillBatchRegistry.subscribeFailures, skillBatchRegistry.getFailures, skillBatchRegistry.getFailures);
@@ -375,8 +356,10 @@ export function SkillsPage({ notify }: { notify: Notify }) {
     setDetail(returnDetail.skill); setShowLocations(returnDetail.locations); setReturnDetail(null);
   };
   const run = async (command: string, args: Record<string, unknown>) => {
+    if (operationPending.current || !mounted.current) return false;
     const uninstallId = command === "uninstall_skill" && typeof args.id === "string" ? args.id : null;
     if (uninstallId && !skillBatchRegistry.reserveUninstall(uninstallId)) return false;
+    operationPending.current = true;
     setBusy(true);
     try {
       const r = await skillBatchRegistry.run(async () => {
@@ -387,14 +370,15 @@ export function SkillsPage({ notify }: { notify: Notify }) {
           return result;
         } finally { skillBatchRegistry.notifySettled(batchOwner.current); }
       });
-      await notify("Skills", r.message, ok(r) ? "ok" : "failed");
+      if (mounted.current) await notify("Skills", r.message, ok(r) ? "ok" : "failed");
       return ok(r);
     } catch (e) {
-      await notify("Skills", String(e), "failed");
+      if (mounted.current) await notify("Skills", String(e), "failed");
       return false;
     } finally {
       if (uninstallId) skillBatchRegistry.releaseUninstall(uninstallId);
-      setBusy(false);
+      operationPending.current = false;
+      if (mounted.current) setBusy(false);
     }
   };
   const queueUpdate = (command: "install_skill" | "update_skill", args: { repoKey: string; id: string }) => {

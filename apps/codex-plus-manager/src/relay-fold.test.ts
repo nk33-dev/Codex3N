@@ -9,7 +9,7 @@ const source = readAppSource();
 const app = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = app.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "RelayFold");
 assert.ok(component);
-const code = ts.transpileModule(component.getText(app), { compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", target: ts.ScriptTarget.ES2022 } }).outputText;
+const code = ts.transpileModule(component.getText(app).replace(/^export /, ""), { compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: "jsx", target: ts.ScriptTarget.ES2022 } }).outputText;
 
 type Tree = { type: string; props: Record<string, any>; children: unknown[] };
 function fixture(stored = new Map<string, string>(), storageFails = false) {

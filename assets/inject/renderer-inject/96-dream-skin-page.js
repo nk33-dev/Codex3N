@@ -88,8 +88,11 @@
       state.previews[theme.key] = result?.url || "";
       if (!state.previews[theme.key]) continue;
       state.root?.querySelectorAll(`[data-skin-preview="${CSS.escape(theme.key)}"]`).forEach((node) => {
-        node.style.backgroundImage = `url("${state.previews[theme.key]}")`;
-        node.dataset.loaded = "true";
+        const image = node.querySelector("img[data-skin-thumbnail]");
+        if (image) {
+          node.dataset.loaded = "false";
+          image.src = state.previews[theme.key];
+        }
       });
     }
   }
@@ -302,14 +305,21 @@
   function codexPlusSkinThemeSwatch(theme, label) {
     const url = codexPlusSkinState.previews[theme.key];
     const initial = escapeHtml(String(label || "?").trim().slice(0, 1) || "?");
-    return `<div class="codex-plus-skin-thumb" data-skin-preview="${escapeHtml(theme.key)}" data-loaded="${String(Boolean(url))}"${url ? ` style="background-image:url(&quot;${url}&quot;)"` : ""}><span>${initial}</span></div>`;
+    return `<div class="codex-plus-skin-thumb" data-skin-preview="${escapeHtml(theme.key)}" data-loaded="false"><span>${initial}</span><img data-skin-thumbnail alt=""${url ? ` src="${escapeHtml(url)}"` : ""}></div>`;
   }
 
   function codexPlusSkinRemoteThumb(url, label) {
     const initial = escapeHtml(String(label || "?").trim().slice(0, 1) || "?");
-    // 只认不带引号、括号、空白的 https 地址：它要放进 style 的 url("…") 里。
+    // 只接受主题目录提供的 HTTPS 封面。
     const safe = /^https:\/\/[^\s"'()\\]+$/i.test(String(url || "")) ? String(url) : "";
-    return `<div class="codex-plus-skin-thumb" data-loaded="${String(Boolean(safe))}"${safe ? ` style="background-image:url(&quot;${escapeHtml(safe)}&quot;)"` : ""}><span>${initial}</span></div>`;
+    return `<div class="codex-plus-skin-thumb" data-loaded="false"><span>${initial}</span>${safe ? `<img data-skin-thumbnail alt="" src="${escapeHtml(safe)}">` : ""}</div>`;
+  }
+
+  function codexPlusSkinThumbnailStatus(event) {
+    const image = event.target;
+    if (image?.matches?.("img[data-skin-thumbnail]") && image.parentElement) {
+      image.parentElement.dataset.loaded = String(event.type === "load");
+    }
   }
 
   function codexPlusSkinButton(action, label, attrs = "", busyKey = "") {
@@ -321,7 +331,7 @@
   function codexPlusSkinLocalCards() {
     const state = codexPlusSkinState;
     const data = state.data || {};
-    const enabled = data.enabled === true && data.paused !== true;
+    const enabled = data.enhancementsEnabled !== false && data.enabled === true && data.paused !== true;
     const themes = data.themes || [];
     if (!themes.length) return '<div class="codex-plus-skin-empty">主题库是空的。</div>';
     return `<div class="codex-plus-skin-grid">${themes.map((theme) => {
@@ -615,12 +625,16 @@
     container.addEventListener("click", onClick);
     container.addEventListener("input", codexPlusSkinHandleInput);
     container.addEventListener("change", onChange);
+    container.addEventListener("load", codexPlusSkinThumbnailStatus, true);
+    container.addEventListener("error", codexPlusSkinThumbnailStatus, true);
     codexPlusSkinRender();
     void codexPlusSkinLoad();
     return () => {
       container.removeEventListener("click", onClick);
       container.removeEventListener("input", codexPlusSkinHandleInput);
       container.removeEventListener("change", onChange);
+      container.removeEventListener("load", codexPlusSkinThumbnailStatus, true);
+      container.removeEventListener("error", codexPlusSkinThumbnailStatus, true);
       if (state.root === container) state.root = null;
     };
   }

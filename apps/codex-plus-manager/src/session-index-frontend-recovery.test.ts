@@ -173,7 +173,7 @@ test("the default-off recovery switch is exposed in the Codex settings page and 
   assert.deepEqual(entries[0].surfaces, ["manager", "codex"]);
   assert.notEqual(entries[0].masterGated, false);
   assert.equal(entries[0].title, "历史轮次补载（实验）");
-  const types = readFileSync(path.join(root, "apps/codex-plus-manager/src/provider-types.ts"), "utf8");
+  const types = readFileSync(path.join(root, "apps/codex-plus-manager/src/app-types.ts"), "utf8");
   const defaults = readFileSync(path.join(root, "apps/codex-plus-manager/src/lib/default-settings.ts"), "utf8");
   assert.match(types, /codexAppHistoryTurnRecovery: boolean/);
   assert.match(defaults, /codexAppHistoryTurnRecovery: false/);

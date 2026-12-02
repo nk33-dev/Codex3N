@@ -93,14 +93,15 @@ test("拖拽忽略空目标和原地放下，正常拖拽传递源与目标 ID",
   assert.deepEqual(moved, [["a", "b"]]);
 });
 
-test("App 列表切换接线先同步配置，再传递同步结果和旧供应商 ID", () => {
-  const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-  const tree = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+test("供应商列表切换先同步配置，再传递同步结果和旧供应商 ID", () => {
+  const source = readFileSync(new URL("./RelayScreen.tsx", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("RelayScreen.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let callback: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === "RelayProfileList") {
-      const attr = node.attributes.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(tree) === "onSwitch");
-      if (attr?.initializer && ts.isJsxExpression(attr.initializer)) callback = attr.initializer.expression;
+    if (ts.isJsxSelfClosingElement(node)) {
+      const attr = node.attributes.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(tree) === "onSwitchProfile");
+      if (attr?.initializer && ts.isJsxExpression(attr.initializer)
+        && attr.initializer.expression?.getText(tree) === "switchRelayProfileFromList") callback = attr.initializer.expression;
     }
     ts.forEachChild(node, visit);
   };
@@ -117,9 +118,10 @@ test("App 列表切换接线先同步配置，再传递同步结果和旧供应�
   const old = { relayProfilesEnabled: true, activeRelayId: "a", relayBaseUrl: "old", relayApiKey: "old-key", activeAggregateRelayId: "old-aggregate" } as BackendSettings;
   const synced = { ...old, activeRelayId: "b", relayBaseUrl: "new", relayApiKey: "new-key", activeAggregateRelayId: "" };
   const order: string[] = [];
-  const invoke = new Function("normalized", "syncLegacyRelayFields", "actions", js + "return switchFromList;")(
+  const invoke = new Function("normalized", "syncLegacyRelayFields", "actions", "takenOverByGateway", "CODEX_GATEWAY_RELAY_ID", js + "return switchFromList;")(
     old, (next: BackendSettings) => { assert.equal(next.activeRelayId, "b"); order.push("sync"); return synced; },
     { switchRelayProfile: (next: BackendSettings, previous: string) => { assert.equal(next, synced); assert.equal(previous, "a"); order.push("switch"); } },
+    false, "gateway",
   );
   invoke("b");
   assert.deepEqual(order, ["sync", "switch"]);

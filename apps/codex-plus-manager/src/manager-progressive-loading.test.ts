@@ -44,6 +44,7 @@ function harness(file: string, component: string) {
       }
     },
     useMemo: (callback: () => unknown) => callback(),
+    memo: (component: unknown) => component,
     useDeferredValue: (value: unknown) => value,
     useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
     startTransition: (callback: () => void) => callback(),
@@ -55,6 +56,10 @@ function harness(file: string, component: string) {
     "./agent-mcp-model": { MCP_AGENTS: ["codex", "claude", "grok"] },
     "./skill-groups": skillGroups,
     "./skill-agent-batch": skillBatch,
+    "./SkillDrawers": {
+      ok: (result: { status: string }) => result.status === "ok",
+      sourceLabel: (item: { repoKey: string }) => item.repoKey,
+    },
     "./agent-focus-store": { useAgentFocus: () => null },
     "./agent-focus-model": { agentVisible: () => true },
     "@dnd-kit/core": { useSensor: () => ({}), useSensors: () => [] },
@@ -74,13 +79,13 @@ function harness(file: string, component: string) {
 }
 
 test("Skills 进入和重新挂载只读缓存，刷新点击合并且卸载后不提交", async () => {
-  const screen = harness("./ManagementExtra.tsx", "SkillsPage");
+  const screen = harness("./SkillsPage.tsx", "SkillsPage");
   screen.render();
   assert.equal(screen.calls[0].command, "list_installed_skills");
   const payload = { status: "ok", inventoryOk: true, backupsOk: true, skills: [], repos: [], repoCounts: {}, repositorySkills: [], repoErrors: [] };
   screen.calls[0].resolve(payload); await tick();
   assert.equal(screen.calls.length, 1);
-  const button = find(screen.render(), node => nodes(node).some(child => child.props.children?.includes("刷新目录")) && node.props.onClick);
+  const button = find(screen.render(), node => node.props.children?.includes("刷新已安装") && node.props.onClick);
   button.props.onClick(); button.props.onClick();
   assert.equal(screen.calls.length, 2);
   assert.equal(screen.calls[1].command, "list_installed_skills");
@@ -88,19 +93,19 @@ test("Skills 进入和重新挂载只读缓存，刷新点击合并且卸载后�
   const before = screen.changes();
   screen.calls[1].resolve(payload); await tick();
   assert.equal(screen.changes(), before);
-  const next = harness("./ManagementExtra.tsx", "SkillsPage");
+  const next = harness("./SkillsPage.tsx", "SkillsPage");
   next.render();
   assert.equal(next.calls[0].command, "list_installed_skills");
   next.unmount();
 });
 
 test("Skills 写操作隔离旧刷新并合并重复点击", async () => {
-  const screen = harness("./ManagementExtra.tsx", "SkillsPage");
+  const screen = harness("./SkillsPage.tsx", "SkillsPage");
   const payload = (name: string) => ({ status: "ok", inventoryOk: true, backupsOk: true, message: name, skills: [{ id: name, name, installed: true, bundled: true }], repos: [], repoCounts: {}, repositorySkills: [], repoErrors: [] });
   screen.render();
   screen.calls[0].resolve(payload("initial")); await tick();
   let root = screen.render();
-  find(root, node => node.props.onClick && nodes(node).some(child => child.props.children?.includes("刷新目录"))).props.onClick();
+  find(root, node => node.props.onClick && node.props.children?.includes("刷新已安装")).props.onClick();
   root = screen.render();
   const importButton = find(root, node => node.props.onClick && nodes(node).some(child => child.props.children?.includes("从 cc-switch 导入")));
   importButton.props.onClick(); importButton.props.onClick();

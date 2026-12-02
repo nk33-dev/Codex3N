@@ -49,6 +49,6 @@ test("拓展面板保存配置只覆盖给出的项；设置表单仍整份提�
   assert.match(settings, /const saveConfig = \(values\) => saveCodexPlusExtensionConfig\(key, values, true\);/);
   assert.match(read("../../../assets/inject/renderer-inject/41-extension-detail.js"), /await saveCodexPlusExtensionConfig\(key, next\);/);
   const routes = read("../../../crates/codex-plus-core/src/routes.rs");
-  assert.match(routes, /payload\.get\("merge"\)\.and_then\(Value::as_bool\)\.unwrap_or\(false\)/);
+  assert.match(routes, /payload\s*\.get\("merge"\)\s*\.and_then\(Value::as_bool\)\s*\.unwrap_or\(false\)/);
   assert.match(routes, /update_extension_config\(&key, &values\)/);
 });
