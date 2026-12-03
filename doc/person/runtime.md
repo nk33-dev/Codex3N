@@ -155,11 +155,13 @@
 - 分片共享主 IIFE 作用域，边界可能落在函数或模板中间。`renderer-model-runtime.test.ts` 用 TypeScript AST 从完整产物提取主作用域的函数和状态声明再执行，覆盖目录刷新、白名单扫描、设置页命名 Key 切换和旧徽章清理，防止局部切片测试掩盖声明缺失或函数嵌套。
 - 改注入脚本后跑 `cargo test --workspace`（`crates/codex-plus-core/tests/cdp_bridge.rs` 等按内容断言注入结果）与前端 `npm test`。
 - **注入脚本在重试循环外只构建一次**：`injection_script_with_settings` 产出的字符串有几百 KB（皮肤图 base64 + 整份 renderer 脚本），`retry_injection` 现在构建一次并把 `&[String]` 传进 `try_inject` 复用；以前每次尝试都重建，配合上层最多 120 轮的注入重试会重复几百次。循环只有几秒，不需要在循环中途跟随设置变化。
-- 插件市场解锁的补丁分散在四处宿主对象上：`Array.prototype.filter`、`window.dispatchEvent`、`electronBridge.sendMessageFromView`、RPC 客户端 `sendRequest`。每处都必须同时记录原始值并在 `clearPluginPatchArtifacts()` 里还原（`scanDeferred()` 在插件解锁关闭时调用）。原始方法本身与绑定副本分开保存：还原回原始方法，绑定副本只给包装器调用。关闭时同时摘除市场响应与原生插件响应监听。验证：`apps/codex-plus-manager/src/marketplace-patch-teardown.test.ts`。
+- 插件市场解锁的补丁分散在四处宿主对象上：`Array.prototype.filter`、`window.dispatchEvent`、`electronBridge.sendMessageFromView`、RPC 客户端 `sendRequest`。每处都必须同时记录原始值并在 `clearPluginPatchArtifacts()` 里还原。内置拓展通过 `codexPlusAlignWith` 接入扫描、设置事件和卸载，关闭开关立即撤销；原始方法本身与绑定副本分开保存，还原后移除版本标记，重新开启可再次安装。异步客户端扫描按代次隔离，清理后的迟到结果不再打补丁，新版本注入替换旧包装。验证：`marketplace-patch-teardown.test.ts`、`marketplace-response-lifecycle.test.ts`。
 
 ## 插件市场与设置入口
 
 管理器 `PluginMarketScreen.tsx` 自行按需读取插件目录，`manager-loading.ts` 的 `pluginMarket` 页面不重复请求。Tauri 命令 `refresh_plugin_market`、`install_plugin_market_item`、`plugin_market_install_status` 注册在 `lib.rs`，桥接 `/plugin-market/*` 由 `routes.rs` 调用 `plugin_market.rs`。Codex 原生插件页通过 `62-plugin-market-adapter.js` 接入同一索引与安装任务，保留原生导航入口。
+
+`60-plugin-marketplace.js` 仅处理已登记的插件列表和安装响应，按传输、主机与请求 ID 隔离，消费后不重复解析；普通响应不读取正文。原生索引适配在读取转发请求正文前先识别插件方法，其他请求直接透传。登记最多保留 64 条、有效期 90 秒，安装成功后按登记刷新目录，不依赖响应包含方法名。原生索引适配也限制为 64 条登记，消费、替换和关闭时取消超时任务；等待索引期间停用则交回原始响应。对象正文与 JSON-RPC 封装保持原生形状；全局 `filter` 包装先匹配回调结构，普通过滤不遍历插件字段。验证见 `marketplace-response-lifecycle.test.ts`。
 
 上游新增设置统一迁入 `provider-types.ts` 和 `lib/default-settings.ts`，`App.tsx` 保留归一化、校验与保存互斥；页面副标题由 `route-subtitle.ts` 提供。插件市场的翻译调用加入 `tools/i18n-verify.mjs` 的扫描清单。
 - Bridge 每次调用开始时更新 `lastAttemptAt`，长时间会话检查不能被 watchdog 当成断连。`routes.rs::is_high_frequency_bridge_path` 列出的秒级轮询路由（`/backend/status`、`/diagnostics/log`、`/settings/get`、`/thread-usage-live`）成功时不写路由和 CDP 回执日志；失败仍记录，业务诊断事件保持不变。后两者原先每次调用写 4 行，占日志九成。

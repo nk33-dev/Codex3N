@@ -5,7 +5,6 @@
    * 安装请求只发一次；桥接超时后查询后台任务，不能回落到原生 plugin/install。
    * 装完后按包里声明的连接器提示下一步：MCP 服务可以直接登录，ChatGPT 托管的要有 ChatGPT 登录。
    */
-  const codexPlusPluginNativeVersion = "1";
   const codexPlusPluginNativeState = window.__codexPlusPluginNativeState || {
     bypass: Symbol("codex-plus-plugin-native-bypass"), requests: new Map(), synthetic: new WeakSet(),
     ids: new Map(), catalogs: new Map(), installJobs: new Map(),
@@ -621,6 +620,8 @@
       };
     }
     if (message.type === "fetch" && message.requestId != null && typeof message.url === "string") {
+      const method = appServerModelRequestMethod(message.url);
+      if (!["list-plugins", "installed-plugins", "search-plugins", "read-plugin", "install-plugin", "send-cli-request-for-host"].includes(method)) return null;
       let params = message.body || {};
       if (typeof params === "string") {
         try { params = JSON.parse(params); } catch { return null; }
@@ -660,9 +661,17 @@
       return true;
     }
     if (codexPlusPluginNativeListAllowed(envelope.operation)) {
+      clearTimeout(codexPlusPluginNativeRequests.get(envelope.key)?.timeoutId);
       codexPlusPluginNativeRequests.set(envelope.key, envelope);
       // 只跟踪当前原生请求；超时不自发重发任何请求。
-      setTimeout(() => codexPlusPluginNativeRequests.delete(envelope.key), 90_000);
+      envelope.timeoutId = setTimeout(() => {
+        if (codexPlusPluginNativeRequests.get(envelope.key) === envelope) codexPlusPluginNativeRequests.delete(envelope.key);
+      }, 90_000);
+      if (codexPlusPluginNativeRequests.size > 64) {
+        const oldest = codexPlusPluginNativeRequests.keys().next().value;
+        clearTimeout(codexPlusPluginNativeRequests.get(oldest)?.timeoutId);
+        codexPlusPluginNativeRequests.delete(oldest);
+      }
     }
     return false;
   }
@@ -675,6 +684,7 @@
   }
 
   function codexPlusPluginNativeInterceptIncoming(data) {
+    if (!codexPluginMarketplacePatchEnabled()) return false;
     if (!data || codexPlusPluginNativeSyntheticMessages.has(data)) return false;
     const fetchResponse = data.type === "fetch-response";
     const mcpResponse = data.type === "mcp-response";
@@ -683,6 +693,7 @@
     const envelope = codexPlusPluginNativeRequests.get(key);
     if (!envelope) return false;
     codexPlusPluginNativeRequests.delete(key);
+    clearTimeout(envelope.timeoutId);
     // 返回 true 意味着这个回包已被我们从原生路径摘下：后续处理必须限时，
     // 超时或出错都要把原始回包原样投回渲染层，绝不能让宿主请求永久 pending
     // （issue #3098：首批 vscode 查询全部停在 fetching 就是这条链挂死的表现）。
@@ -693,6 +704,7 @@
       codexPlusPluginNativeDeliver(data);
     };
     void (async () => {
+      let responseTimeout;
       try {
         await Promise.race([
           (async () => {
@@ -717,6 +729,7 @@
             }
             const original = nativeError ? {} : wrapped ? payload.result : payload;
             const merged = await codexPlusPluginNativeExtend(envelope.operation, original);
+            if (!codexPluginMarketplacePatchEnabled()) return;
             let next;
             if (fetchResponse) {
               const response = wrapped ? { ...payload, result: merged } : merged;
@@ -735,12 +748,13 @@
             }
           })(),
           new Promise((_resolve, reject) => {
-            setTimeout(() => reject(new Error("插件市场回包处理超时")), 15_000);
+            responseTimeout = setTimeout(() => reject(new Error("插件市场回包处理超时")), 15_000);
           }),
         ]);
       } catch (error) {
         try { codexPlusMarkExtensionFailure("", `插件市场回包处理失败，已原样转发：${String(error?.message || error)}`); } catch {}
       } finally {
+        clearTimeout(responseTimeout);
         deliverOriginal();
       }
     })();
@@ -760,27 +774,12 @@
     if (!codexPluginMarketplacePatchEnabled()) return;
     const bridge = window.electronBridge;
     if (bridge?.__codexPluginMarketplaceOriginalSendMessageFromView
-        && bridge.__codexPluginMarketplaceBridgePatch !== codexPluginMarketplaceUnlockVersion
-        && bridge.sendMessageFromView?.__codexPlusPluginNativeTransport !== codexPlusPluginNativeVersion) {
-      const original = bridge.sendMessageFromView.bind(bridge);
-      const patched = (message) => codexPlusPluginNativeInterceptOutgoing(message) ? Promise.resolve() : original(message);
-      patched.__codexPlusPluginNativeTransport = codexPlusPluginNativeVersion;
-      bridge.sendMessageFromView = patched;
+        && bridge.__codexPluginMarketplaceBridgePatch !== codexPluginMarketplaceUnlockVersion) {
+      restorePluginMarketplaceBridgePatch();
     }
     if (window.__codexPluginMarketplaceOriginalDispatchEvent
-        && window.__codexPluginMarketplaceWindowEventPatch !== codexPluginMarketplaceUnlockVersion
-        && window.dispatchEvent?.__codexPlusPluginNativeTransport !== codexPlusPluginNativeVersion) {
-      const original = window.dispatchEvent.bind(window);
-      const patched = (event) => {
-        if (event?.type === "codex-message-from-view") {
-          if (event.__codexForwardedViaBridge && codexPlusPluginNativeSuppressForwarded(event.detail)) return true;
-          if (!event.__codexForwardedViaBridge && codexPlusPluginNativeInterceptOutgoing(event.detail)) return true;
-        }
-        if (event?.type === "message" && codexPlusPluginNativeInterceptIncoming(event.data)) return true;
-        return original(event);
-      };
-      patched.__codexPlusPluginNativeTransport = codexPlusPluginNativeVersion;
-      window.dispatchEvent = patched;
+        && window.__codexPluginMarketplaceWindowEventPatch !== codexPluginMarketplaceUnlockVersion) {
+      restorePluginMarketplaceWindowEventPatch();
     }
   }
 

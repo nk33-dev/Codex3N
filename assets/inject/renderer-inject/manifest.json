@@ -113,17 +113,17 @@
     {
       "name": "50-navigation.js",
       "description": "导航入口安装、rail 按钮、页面布局与选中态同步",
-      "lines": 192
+      "lines": 191
     },
     {
       "name": "60-plugin-marketplace.js",
       "description": "插件市场请求/响应补丁、本地兜底与合并",
-      "lines": 1622
+      "lines": 1653
     },
     {
       "name": "62-plugin-market-adapter.js",
       "description": "原生插件 UI 适配、索引合并与托管插件单包安装",
-      "lines": 811
+      "lines": 810
     },
     {
       "name": "70-model-catalog.js",
@@ -238,7 +238,7 @@
     {
       "name": "95-conversation-view.js",
       "description": "会话视图运行时、官方用量策略重写、扫描主循环",
-      "lines": 754
+      "lines": 756
     },
     {
       "name": "96-feature-lab.js",

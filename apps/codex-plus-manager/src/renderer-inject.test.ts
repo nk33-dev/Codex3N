@@ -824,33 +824,41 @@ describe("renderer injection header compatibility", () => {
       ],
       __REACT_QUERY_CLIENT__: { invalidateQueries: (filter: unknown) => invalidations.push(filter) },
     };
-    const api = new Function("window", "sendCodexPlusDiagnostic", "appServerModelRequestMethod",
+    const api = new Function("window", "sendCodexPlusDiagnostic", "appServerModelRequestMethod", "codexPluginMarketplacePatchEnabled",
       navigation.slice(displayStart, displayEnd) + plugin.slice(responseStart, responseEnd)
-        + plugin.slice(refreshStart, refreshEnd) + "\nreturn { patchResponseData: patchPluginMarketplaceResponseData };",
-    )(window, () => {}, (method: string) => method) as { patchResponseData: (data: unknown) => boolean };
+        + plugin.slice(refreshStart, refreshEnd) + "\nreturn { patchResponseData: patchPluginMarketplaceResponseData, record: recordPluginMarketplaceRequest };",
+    )(window, () => {}, (method: string) => method, () => true) as {
+      patchResponseData: (data: unknown) => boolean;
+      record: (transport: string, id: string, method: string, profile: object) => void;
+    };
     const plugins = [{ name: "native-plugin" }];
     const native = { marketplaces: [{ name: "native", displayName: "Native", plugins }] };
-    assert.equal(api.patchResponseData({ type: "mcp-response", message: { method: "list-plugins", result: native } }), true);
+    api.record("mcp", "list", "list-plugins", {});
+    assert.equal(api.patchResponseData({ type: "mcp-response", message: { id: "list", result: native } }), true);
     assert.equal(native.marketplaces.length, 1);
     assert.equal(native.marketplaces[0].plugins, plugins);
     assert.deepEqual(plugins.map(plugin => plugin.name), ["native-plugin"]);
-    const failed: { type: string; message: { error?: unknown; result?: { marketplaces: unknown[] } } } = {
+    const failed: { type: string; message: { id: string; error?: unknown; result?: { marketplaces: unknown[] } } } = {
       type: "mcp-response",
-      message: { error: { message: "ChatGPT authentication required for remote plugin catalog; API key auth is not supported" } },
+      message: { id: "auth", error: { message: "ChatGPT authentication required for remote plugin catalog; API key auth is not supported" } },
     };
+    api.record("mcp", "auth", "list-plugins", {});
     assert.equal(api.patchResponseData(failed), true);
     assert.deepEqual(failed.message.result?.marketplaces, [], "authentication fallback must not recover cached catalogs");
-    const timedOut: { type: string; message: { error?: unknown; result?: { marketplaces: unknown[] } } } = {
+    const timedOut: { type: string; message: { id: string; error?: unknown; result?: { marketplaces: unknown[] } } } = {
       type: "mcp-response",
       message: {
+        id: "timeout",
         error: {
           message: "failed to warm featured plugin ids cache: error sending request for url https://chatgpt.com/backend-api/plugins/featured?platform=codex: operation timed out",
         },
       },
     };
+    api.record("mcp", "timeout", "list-plugins", {});
     assert.equal(api.patchResponseData(timedOut), true);
     assert.deepEqual(timedOut.message.result?.marketplaces, [], "remote plugin timeout must become a local fallback");
-    api.patchResponseData({ type: "mcp-response", message: { method: "install-plugin", result: { installed: true } } });
+    api.record("mcp", "install", "install-plugin", {});
+    api.patchResponseData({ type: "mcp-response", message: { id: "install", result: { installed: true } } });
     assert.deepEqual(invalidations, [{ queryKey: ["plugins"] }]);
     assert.doesNotMatch(navigation + plugin, /__CODEX_PLUS_PLUGIN_MARKETPLACES__|mergeLocalPluginMarketplaces|plugin_marketplace_local_merged/);
     assert.match(navigation, /codexPluginFilterSourceCache = new WeakMap/);

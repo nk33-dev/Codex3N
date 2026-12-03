@@ -644,9 +644,11 @@
     };
   }
 
-  /** 插件市场解锁的补丁（内置拓展「插件市场解锁」登记成扫描步骤；补丁撤不掉，停用后刷新页面才完全恢复）。 */
+  /** 插件市场解锁的补丁随内置拓展和设置开关安装、撤销。 */
   function installCodexPluginMarketplacePatches() {
-    if (codexPluginMarketplacePatchEnabled()) {
+    if (!codexPluginMarketplacePatchEnabled()) {
+      clearPluginPatchArtifacts();
+    } else {
       const pluginUnlockStrategy = codexPluginUnlockStrategy();
       const settings = codexPlusSettings();
       logCodexPluginUnlockStrategy(pluginUnlockStrategy);

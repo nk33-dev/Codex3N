@@ -2587,7 +2587,7 @@ fn injection_script_does_not_unlock_disabled_plugin_install_buttons() {
 fn injection_script_keeps_bundled_marketplace_name_for_default_filter() {
     let script = assets::injection_script(57321);
 
-    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"17\""));
+    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"18\""));
     assert!(!script.contains("function pluginMarketplaceAliasForName"));
     assert!(
         !script.contains("if (name === \"openai-bundled\") return \"codex-plus-openai-bundled\"")
@@ -2599,7 +2599,7 @@ fn injection_script_keeps_bundled_marketplace_name_for_default_filter() {
 fn injection_script_does_not_bypass_plugin_marketplace_search_filters() {
     let script = assets::injection_script(57321);
 
-    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"17\""));
+    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"18\""));
     assert!(script.contains("codexPluginFilterSourceCache = new WeakMap()"));
     assert!(script.contains("function codexPluginFilterCallbackSource(callback)"));
     assert!(script.contains("isCodexPluginBuildFlavorFilter"));
@@ -2617,7 +2617,7 @@ fn injection_script_does_not_bypass_plugin_marketplace_search_filters() {
 fn injection_script_expands_api_key_plugin_marketplace_requests() {
     let script = assets::injection_script(57321);
 
-    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"17\""));
+    assert!(script.contains("codexPluginMarketplaceUnlockVersion = \"18\""));
     assert!(script.contains("installPluginMarketplaceRequestPatch"));
     assert!(script.contains("installPluginMarketplaceBridgePatch"));
     assert!(script.contains("installPluginBuildFlavorFilterPatch"));
@@ -2632,9 +2632,10 @@ fn injection_script_expands_api_key_plugin_marketplace_requests() {
     assert!(script.contains("method === \"vscode://codex/list-plugins\""));
     assert!(script.contains("message.type === \"fetch\""));
     assert!(script.contains("data?.type === \"fetch-response\""));
-    assert!(script.contains("__codexPluginMarketplaceFetchRequestIds"));
-    assert!(script.contains("__codexPluginMarketplaceFetchRequestProfiles"));
-    assert!(script.contains("__codexPluginMarketplaceRequestProfiles"));
+    assert!(script.contains("__codexPluginMarketplacePendingRequests"));
+    assert!(script.contains("recordPluginMarketplaceRequest"));
+    assert!(script.contains("takePluginMarketplaceRequest"));
+    assert!(script.contains("if (!requestProfile) return false"));
     assert!(script.contains("pluginMarketplaceRequestProfile"));
     assert!(script.contains("remoteOnlyPluginMarketplaceFallbackResult"));
     assert!(script.contains("let nextKinds = Array.isArray(next.marketplaceKinds)"));

@@ -201,9 +201,9 @@
     ctx.registerSettingsSection({ id: "dream-skin", title: "皮肤", order: 40, render: codexPlusDreamSkinPageRender });
   }
 
-  /** 插件市场解锁：补丁装上后撤不掉，停用后刷新页面才完全恢复。 */
+  /** 插件市场解锁：设置变化和拓展卸载时同步撤掉宿主补丁。 */
   function codexPlusPluginMarketUnlockExtension(ctx) {
-    ctx.onScan(installCodexPluginMarketplacePatches);
+    codexPlusAlignWith(ctx, installCodexPluginMarketplacePatches, { scan: "deferred", settings: "heartbeat" });
   }
 
   /**

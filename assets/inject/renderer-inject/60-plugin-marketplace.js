@@ -7,7 +7,6 @@
 
   function isCodexPluginMarketplaceHiddenFilter(callback, sample, filtered = null) {
     if (!Array.isArray(sample) || sample.length === 0 || typeof callback !== "function") return false;
-    if (!sample.some((marketplace) => codexPluginOfficialMarketplaceName(marketplace?.name))) return false;
     const source = codexPluginFilterCallbackSource(callback);
     if (!source) return false;
     if (!codexPluginHiddenFilterSourcePattern.test(source)) return false;
@@ -32,6 +31,7 @@
     }
     const patchedFilter = function codexPluginBuildFlavorFilterPatch(callback, thisArg) {
       const filtered = originalFilter.call(this, callback, thisArg);
+      if (!codexPluginMarketplacePatchEnabled()) return filtered;
       if (filtered.length === this.length) return filtered;
       if (isCodexPluginBuildFlavorFilter(callback, this, filtered)) {
         sendCodexPlusDiagnostic("plugin_build_flavor_filter_bypassed", { pluginCount: this.length });
@@ -203,9 +203,12 @@
     if (!client || typeof client.sendRequest !== "function") return false;
     if (client.__codexPluginMarketplaceUnlockPatch === codexPluginMarketplaceUnlockVersion) return true;
     const originalSendRequest = client.__codexPluginMarketplaceOriginalSendRequest || client.sendRequest.bind(client);
-    client.__codexPluginMarketplaceRawSendRequest = client.sendRequest;
+    if (typeof client.__codexPluginMarketplaceRawSendRequest !== "function") {
+      client.__codexPluginMarketplaceRawSendRequest = client.sendRequest;
+    }
     client.__codexPluginMarketplaceOriginalSendRequest = originalSendRequest;
     client.sendRequest = async function codexPluginMarketplacePatchedSendRequest(method, params, options) {
+      if (!codexPluginMarketplacePatchEnabled()) return originalSendRequest(method, params, options);
       const managed = codexPlusPluginNativeInterceptClient(method, params, options,
         (nextOptions) => originalSendRequest(method, params, nextOptions), client.hostId);
       if (managed) return await managed;
@@ -254,10 +257,38 @@
     return true;
   }
 
+  function pluginMarketplaceRequestKey(transport, id, hostId) {
+    return JSON.stringify([transport, transport === "mcp" ? hostId ?? "local" : "", String(id)]);
+  }
+
+  function recordPluginMarketplaceRequest(transport, id, method, profile, hostId) {
+    const requests = window.__codexPluginMarketplacePendingRequests ||= new Map();
+    const now = Date.now();
+    for (const [key, entry] of requests) {
+      if (entry.expiresAt <= now) requests.delete(key);
+    }
+    const key = pluginMarketplaceRequestKey(transport, id, hostId);
+    requests.delete(key);
+    requests.set(key, { ...profile, method, expiresAt: now + 90_000 });
+    if (requests.size > 64) requests.delete(requests.keys().next().value);
+  }
+
+  function takePluginMarketplaceRequest(transport, id, hostId) {
+    const requests = window.__codexPluginMarketplacePendingRequests;
+    const key = pluginMarketplaceRequestKey(transport, id, hostId);
+    const entry = requests?.get(key);
+    if (!entry) return null;
+    // 派发包装器和 message 监听可能先后看到同一响应，消费后不能再处理。
+    requests.delete(key);
+    return entry.expiresAt > Date.now() ? entry : null;
+  }
+
   function patchPluginMarketplaceRequestMessage(message) {
+    if (!codexPluginMarketplacePatchEnabled()) return message;
     if (!message || typeof message !== "object") return message;
     if (message.type === "fetch" && typeof message.url === "string") {
-      const requestMethod = appServerModelRequestMethod(message.url, message.body);
+      const requestMethod = appServerModelRequestMethod(message.url,
+        message.url === "send-cli-request-for-host" ? message.body : undefined);
       if (requestMethod !== "list-plugins" && requestMethod !== "install-plugin") return message;
       let requestBody = message.body;
       let params = null;
@@ -273,12 +304,8 @@
       const restoredRequestParams = restorePluginMarketplaceRequestParams(params, requestMethod);
       const requestProfile = pluginMarketplaceRequestProfile(restoredRequestParams);
       const requestParams = patchPluginMarketplaceRequestParams(requestMethod, restoredRequestParams);
-      if (requestMethod === "list-plugins" && message.requestId != null) {
-        window.__codexPluginMarketplaceFetchRequestIds = window.__codexPluginMarketplaceFetchRequestIds || new Set();
-        const requestId = String(message.requestId);
-        window.__codexPluginMarketplaceFetchRequestIds.add(requestId);
-        window.__codexPluginMarketplaceFetchRequestProfiles = window.__codexPluginMarketplaceFetchRequestProfiles || new Map();
-        window.__codexPluginMarketplaceFetchRequestProfiles.set(requestId, requestProfile);
+      if (message.requestId != null) {
+        recordPluginMarketplaceRequest("fetch", message.requestId, requestMethod, requestProfile);
       }
       if (requestParams === params) return message;
       if (requestMethod === "install-plugin") {
@@ -304,12 +331,8 @@
       const restoredRequestParams = restorePluginMarketplaceRequestParams(message.request.params, requestMethod);
       const requestProfile = pluginMarketplaceRequestProfile(restoredRequestParams);
       const requestParams = patchPluginMarketplaceRequestParams(requestMethod, restoredRequestParams);
-      if (requestMethod === "list-plugins" && message.request.id != null) {
-        window.__codexPluginMarketplaceRequestIds = window.__codexPluginMarketplaceRequestIds || new Set();
-        const requestId = String(message.request.id);
-        window.__codexPluginMarketplaceRequestIds.add(requestId);
-        window.__codexPluginMarketplaceRequestProfiles = window.__codexPluginMarketplaceRequestProfiles || new Map();
-        window.__codexPluginMarketplaceRequestProfiles.set(requestId, requestProfile);
+      if (message.request.id != null) {
+        recordPluginMarketplaceRequest("mcp", message.request.id, requestMethod, requestProfile, message.hostId);
       }
       if (requestParams === message.request.params) return message;
       if (requestMethod === "install-plugin") {
@@ -330,19 +353,21 @@
   }
 
   function patchPluginMarketplaceResponseData(data) {
+    if (!codexPluginMarketplacePatchEnabled()) return false;
     if (data?.type === "fetch-response") {
-      const requestId = data.requestId != null ? String(data.requestId) : "";
-      const requestIds = window.__codexPluginMarketplaceFetchRequestIds;
-      const requestProfiles = window.__codexPluginMarketplaceFetchRequestProfiles;
-      const requestProfile = requestProfiles instanceof Map ? requestProfiles.get(requestId) : null;
-      if (requestIds instanceof Set && requestIds.size > 0) {
-        if (!requestIds.has(requestId)) return false;
-        requestIds.delete(requestId);
-      }
-      if (requestProfiles instanceof Map) requestProfiles.delete(requestId);
-      if (typeof data.bodyJsonString !== "string" || !data.bodyJsonString.trim()) return false;
+      if (data.requestId == null) return false;
+      const requestProfile = takePluginMarketplaceRequest("fetch", data.requestId);
+      if (!requestProfile) return false;
+      const hasBody = Object.prototype.hasOwnProperty.call(data, "body");
+      if (!hasBody && (typeof data.bodyJsonString !== "string" || !data.bodyJsonString.trim())) return false;
       try {
-        let result = JSON.parse(data.bodyJsonString);
+        let result = hasBody ? data.body : JSON.parse(data.bodyJsonString);
+        if (requestProfile.method === "install-plugin") {
+          if (data.responseType !== "error" && !(Number(data.status) >= 400) && !result?.error) {
+            clearPluginMarketplaceQueryCache();
+          }
+          return true;
+        }
         if (pluginMarketplaceRemoteUnavailableError(result?.error || result)) {
           markPluginMarketplaceRemoteCatalogUnavailable(result?.error || result);
           const fallback = requestProfile?.remoteOnly
@@ -355,10 +380,12 @@
             result = fallback;
           }
         } else if (result && typeof result === "object") {
-          patchPluginMarketplaceResult("list-plugins", result);
-          patchPluginMarketplaceResult("list-plugins", result.data);
+          const payload = Object.prototype.hasOwnProperty.call(result, "id") ? result.result : result;
+          patchPluginMarketplaceResult("list-plugins", payload);
+          patchPluginMarketplaceResult("list-plugins", payload?.data);
         }
-        data.bodyJsonString = JSON.stringify(result);
+        if (hasBody) data.body = result;
+        else data.bodyJsonString = JSON.stringify(result);
         return true;
       } catch (error) {
         sendCodexPlusDiagnostic("plugin_marketplace_fetch_response_patch_failed", {
@@ -370,19 +397,13 @@
     }
     if (data?.type !== "mcp-response") return false;
     const message = data.message || data.response;
-    const method = String(message?.method || data.method || "");
-    if (appServerModelRequestMethod(method) === "install-plugin") {
-      clearPluginMarketplaceQueryCache();
+    if (message?.id == null) return false;
+    const requestProfile = takePluginMarketplaceRequest("mcp", message.id, data.hostId);
+    if (!requestProfile) return false;
+    if (requestProfile.method === "install-plugin") {
+      if (!message.error) clearPluginMarketplaceQueryCache();
+      return true;
     }
-    const requestId = message?.id != null ? String(message.id) : "";
-    const requestIds = window.__codexPluginMarketplaceRequestIds;
-    const requestProfiles = window.__codexPluginMarketplaceRequestProfiles;
-    const requestProfile = requestProfiles instanceof Map ? requestProfiles.get(requestId) : null;
-    if (requestIds instanceof Set && requestIds.size > 0) {
-      if (!requestIds.has(requestId)) return false;
-      requestIds.delete(requestId);
-    }
-    if (requestProfiles instanceof Map) requestProfiles.delete(requestId);
     if (pluginMarketplaceRemoteUnavailableError(message?.error)) {
       markPluginMarketplaceRemoteCatalogUnavailable(message.error);
       delete message.error;
@@ -417,10 +438,7 @@
       reset: () => {
         delete window.__codexPluginMarketplaceLastCwds;
         clearPluginMarketplaceRemoteCatalogUnavailable();
-        window.__codexPluginMarketplaceRequestIds = new Set();
-        window.__codexPluginMarketplaceFetchRequestIds = new Set();
-        window.__codexPluginMarketplaceRequestProfiles = new Map();
-        window.__codexPluginMarketplaceFetchRequestProfiles = new Map();
+        window.__codexPluginMarketplacePendingRequests?.clear();
       },
     };
     return;
@@ -481,6 +499,7 @@
   function installPluginMarketplaceWindowEventPatchOnly() {
     if (window.__codexPluginMarketplaceWindowEventPatch === codexPluginMarketplaceUnlockVersion) return;
     if (!codexPluginMarketplacePatchEnabled()) return;
+    if (window.__codexPluginMarketplaceWindowEventPatch != null) restorePluginMarketplaceWindowEventPatch();
     const originalDispatchEvent = window.__codexPluginMarketplaceOriginalDispatchEvent || window.dispatchEvent;
     if (!window.__codexPluginMarketplaceOriginalDispatchEvent) {
       window.__codexPluginMarketplaceOriginalDispatchEvent = originalDispatchEvent;
@@ -530,6 +549,7 @@
   let pluginMarketplaceRequestPatchMissCount = 0;
   let pluginMarketplaceRequestPatchDisabled = false;
   let pluginMarketplaceRequestPatchPromise = null;
+  let pluginMarketplaceRequestPatchGeneration = 0;
 
   function notePluginMarketplaceRequestPatchMiss(event, detail) {
     pluginMarketplaceRequestPatchMissCount += 1;
@@ -563,9 +583,11 @@
     // 上一轮还没跑完就不要再起一轮:loadAppServerRequestCandidates() 会把所有 app asset 拉一遍,
     // 没有这道去重时 scan 的频率直接变成并发 fetch 的频率。
     if (pluginMarketplaceRequestPatchPromise) return;
+    const generation = pluginMarketplaceRequestPatchGeneration;
     const patch = async () => {
       try {
         const { modules, candidates, sources, discovery } = await loadAppServerRequestCandidates();
+        if (generation !== pluginMarketplaceRequestPatchGeneration || !codexPluginMarketplacePatchEnabled()) return;
         let patchedCount = 0;
         for (const candidate of candidates) {
           if (patchPluginMarketplaceRequestClient(candidate)) {
@@ -593,12 +615,13 @@
           });
         }
       } catch (error) {
+        if (generation !== pluginMarketplaceRequestPatchGeneration || !codexPluginMarketplacePatchEnabled()) return;
         notePluginMarketplaceRequestPatchMiss("plugin_marketplace_request_patch_failed", {
           errorName: error?.name || "",
           errorMessage: error?.message || String(error),
         });
       } finally {
-        pluginMarketplaceRequestPatchPromise = null;
+        if (generation === pluginMarketplaceRequestPatchGeneration) pluginMarketplaceRequestPatchPromise = null;
       }
     };
     pluginMarketplaceRequestPatchPromise = patch();
@@ -671,16 +694,24 @@
       }
       delete client.__codexPluginMarketplaceRawSendRequest;
       delete client.__codexPluginMarketplaceOriginalSendRequest;
+      delete client.__codexPluginMarketplaceUnlockPatch;
     }
     delete window.__codexPluginMarketplacePatchedClients;
     delete window.__codexPluginMarketplaceUnlockInstalled;
     pluginMarketplaceRequestPatchMissCount = 0;
     pluginMarketplaceRequestPatchDisabled = false;
+    pluginMarketplaceRequestPatchGeneration += 1;
     pluginMarketplaceRequestPatchPromise = null;
     return restored;
   }
 
   function clearPluginPatchArtifacts() {
+    window.__codexPluginMarketplacePendingRequests?.clear();
+    const nativeRequests = window.__codexPlusPluginNativeState?.requests;
+    if (nativeRequests) {
+      for (const request of nativeRequests.values()) clearTimeout(request.timeoutId);
+      nativeRequests.clear();
+    }
     const restored = [
       restorePluginBuildFlavorFilterPatch(),
       restorePluginMarketplaceWindowEventPatch(),
