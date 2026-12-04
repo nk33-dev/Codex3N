@@ -355,3 +355,8 @@ test("time groups carry translatable labels; project names are shown as-is", () 
   const byTime = sessionGroups([{ ...session("a", ""), updatedAtMs: now }], "time", now);
   assert.deepEqual(byTime.map((group) => [group.label, group.translatable]), [["今天", true]]);
 });
+
+test("session view tabs list the backup view once", () => {
+  const tabs = nodes(fixture().render()).filter((node) => node.props.role === "tab").map(text);
+  assert.deepEqual(tabs, ["会话", "删除备份"]);
+});

@@ -230,7 +230,6 @@ export function ProjectSessionPage({
   const tabs = <div className="mg-tabs-bar"><div className="mg-tabs" role="tablist" aria-label={t("会话视图")}>
     <button type="button" role="tab" aria-selected={view === "sessions"} data-active={view === "sessions"} disabled={operationPending} onClick={() => setView("sessions")}><History size={14}/>{t("会话")}</button>
     <button type="button" role="tab" aria-selected={view === "backups"} data-active={view === "backups"} disabled={operationPending} onClick={() => setView("backups")}><ArchiveRestore size={14}/>{t("删除备份")}</button>
-    <button type="button" role="tab" aria-selected={view === "backups"} data-active={view === "backups"} disabled={operationPending} onClick={() => setView("backups")}><History size={14}/>{t("删除备份")}</button>
   </div></div>;
   if (view === "backups") return <div className="mg-page cx-page mg-session-page">{tabs}<SessionBackups onBusyChange={setOperationPending} /></div>;
   const searching = Boolean(query.trim());
