@@ -22,6 +22,14 @@ const MODEL: &str = "breaker-model";
 /// 假上游：前 `failures` 个请求回 Cloudflare 风格的纯文本 502，之后回流式 Chat Completions。
 /// 返回 (base_url, 收到的请求数)。
 async fn mock_upstream(failures: usize) -> (String, Arc<AtomicUsize>) {
+    mock_upstream_failure(failures, "502 Bad Gateway", "error code: 502").await
+}
+
+async fn mock_upstream_failure(
+    failures: usize,
+    status: &'static str,
+    failure_body: &'static str,
+) -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -62,10 +70,9 @@ async fn mock_upstream(failures: usize) -> (String, Arc<AtomicUsize>) {
                 }
                 let index = counter.fetch_add(1, Ordering::SeqCst);
                 let response = if index < failures {
-                    let body = "error code: 502";
                     format!(
-                        "HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{failure_body}",
+                        failure_body.len()
                     )
                 } else {
                     let chunks = [
@@ -169,7 +176,7 @@ async fn send(plan: &RoutePlan) -> anyhow::Result<GatewayOutcome> {
                 client_identity: &[],
             },
             live_request_id: None,
-            auto_retry: false,
+            auto_retry: true,
             is_stream: true,
             upstream_path: "/responses",
             client: None,
@@ -177,6 +184,29 @@ async fn send(plan: &RoutePlan) -> anyhow::Result<GatewayOutcome> {
         },
     )
     .await
+}
+
+#[tokio::test]
+async fn wrapped_upstream_overload_gets_one_bounded_retry() {
+    const OVERLOAD: &str = r#"{"error":{"message":"auth_unavailable: no auth available (providers=codex, model=breaker-model; last upstream error: server_is_overloaded: Our servers are currently overloaded. Please try again later.)","type":"server_error","param":"","code":"internal_server_error"}}"#;
+    const NO_AUTH: &str = r#"{"error":{"message":"auth_unavailable: no auth available (providers=codex, model=breaker-model)","code":"internal_server_error"}}"#;
+    for (id, failures, body, expected_status, expected_calls) in [
+        ("br-overload-recovered", 1, OVERLOAD, 200, 2),
+        ("br-overload-persistent", 2, OVERLOAD, 503, 2),
+        ("br-auth-unavailable", 1, NO_AUTH, 503, 1),
+    ] {
+        let (base, seen) = mock_upstream_failure(failures, "503 Service Unavailable", body).await;
+        let gateway = gateway(vec![provider(id, &base)]);
+        let outcome = send(&plan(&gateway)).await.unwrap();
+        assert_eq!(status(&outcome), Some(expected_status), "{id}");
+        assert_eq!(seen.load(Ordering::SeqCst), expected_calls, "{id}");
+        if expected_status == 503 {
+            let GatewayUpstream::Pipeline(mut response) = outcome.upstream else {
+                panic!("应保留上游 HTTP 错误");
+            };
+            assert_eq!(response.read_body().await.unwrap(), body.as_bytes(), "{id}");
+        }
+    }
 }
 
 fn status(outcome: &GatewayOutcome) -> Option<u16> {

@@ -4634,22 +4634,40 @@ async fn open_responses_proxy_request_once(
         .is_some_and(|scope| scope.has_more_candidates);
     // 「请求避震」默认关闭，开着才有状态。拓展用 gateway.replaces 关掉了它：上游错误原样交回，
     // 要不要重发交给拓展的 gateway.error。
-    let mut auto_retry = if forced.as_ref().is_some_and(|forced| !forced.auto_retry)
-        || crate::extension_gateway::builtin_replaced("builtin:auto-retry")
-    {
-        None
-    } else {
+    let builtin_retry_enabled = !forced.as_ref().is_some_and(|forced| !forced.auto_retry)
+        && !crate::extension_gateway::builtin_replaced("builtin:auto-retry");
+    let gateway_key = forced.as_ref().and_then(|forced| {
+        let scope = forced.gateway_retry.as_ref()?;
+        let model = forced
+            .upstream_model
+            .clone()
+            .unwrap_or_else(|| source_model.clone());
+        Some((scope.key.clone(), model))
+    });
+    let mut auto_retry = if builtin_retry_enabled {
         ProxyAutoRetry::from_settings(&settings).map(|mut retry| {
-            retry.gateway_key = forced.as_ref().and_then(|forced| {
-                let scope = forced.gateway_retry.as_ref()?;
-                let model = forced
-                    .upstream_model
-                    .clone()
-                    .unwrap_or_else(|| source_model.clone());
-                Some((scope.key.clone(), model))
-            });
+            retry.gateway_key = gateway_key.clone();
             retry
         })
+    } else {
+        None
+    };
+    // 上游可能把模型过载包成 HTTP 503（例如 auth_unavailable 内嵌 server_is_overloaded）。
+    // 只剩当前候选时允许一次短重试；它不启用通用避震，也不追加到显式 503 重试的预算里。
+    let mut gateway_overload_retry = if builtin_retry_enabled
+        && !gateway_has_more
+        && !is_responses_compact_proxy_path(request_path)
+        && !request_has_compaction_trigger(&request_json)
+    {
+        gateway_key.map(|key| ProxyAutoRetry {
+            remaining: 1,
+            next_delay: Duration::from_secs(1),
+            waited: Duration::ZERO,
+            status_codes: Vec::new(),
+            gateway_key: Some(key),
+        })
+    } else {
+        None
     };
     let mut request_attempt = 0_usize;
     let buffered_mode = settings.protocol_proxy_auto_retry_mode == "buffered";
@@ -4760,7 +4778,10 @@ async fn open_responses_proxy_request_once(
         } else {
             request_body_for_attempt(
                 &mut request_json,
-                has_more_candidates || auto_retry.is_some() || may_retry_foreign_content,
+                has_more_candidates
+                    || auto_retry.is_some()
+                    || gateway_overload_retry.is_some()
+                    || may_retry_foreign_content,
             )
         };
         if relay.local_compaction_prompt_at_end_enabled()
@@ -5952,15 +5973,20 @@ async fn open_responses_proxy_request_once(
             // 已经没有可切换的成员：命中用户在「请求避震」里选的状态码就退避后对这同一个候选重发。
             // 此时还没向 Agent 写出任何字节，可以整次重发。网关模式下 429 交给网关冷却这个模型；
             // 网关后面还有候选时也不在这里等，交回去立即换；409 owner conflict 严禁重发（#3509）。
-            if !owner_conflict
-                && let Some(retry) = auto_retry.as_ref().filter(|retry| {
-                    retry.retries_status(status_code)
-                        && !(gateway_forced && status_code == 429)
-                        // 400 / 413 / 422 网关不换候选（请求本身的问题），这几种照常在本地退避。
-                        && !(gateway_has_more && !matches!(status_code, 400 | 413 | 422))
-                        && retry.remaining > 0
-                })
-            {
+            let configured_retry = auto_retry
+                .as_ref()
+                .is_some_and(|retry| retry.retries_status(status_code))
+                && !(gateway_forced && status_code == 429)
+                // 400 / 413 / 422 网关不换候选（请求本身的问题），这几种照常在本地退避。
+                && (!gateway_has_more || matches!(status_code, 400 | 413 | 422));
+            let retry = if configured_retry {
+                auto_retry.as_mut()
+            } else if status_code == 503 {
+                gateway_overload_retry.as_mut()
+            } else {
+                None
+            };
+            if !owner_conflict && let Some(retry) = retry.filter(|retry| retry.remaining > 0) {
                 // 先把错误体读进来：额度耗尽 / 登录失效重试也不会好，按网关同一套分类认出来就不重试。
                 // 不重试时把重建的响应（原状态码、响应头、响应体）原样交回。
                 let headers = upstream.headers().clone();
@@ -5987,12 +6013,16 @@ async fn open_responses_proxy_request_once(
                     _ if failure_is_quota_or_auth(Some(&code), Some(&message)) => {
                         Some("quota_or_auth")
                     }
+                    _ if !configured_retry
+                        && !stream_failure_is_retryable(Some(&code), Some(&message)) =>
+                    {
+                        Some("not_overloaded")
+                    }
                     _ => retry.blocked(),
                 };
                 if let Some(skipped_because) = skipped_because {
                     log_proxy_auto_retry_skipped(&relay, request_attempt, &reason, skipped_because);
-                } else if let Some(retry) = auto_retry.as_mut()
-                    && let Some(delay) = retry.schedule(retry_after)
+                } else if let Some(delay) = retry.schedule(retry_after)
                     && wait_scheduled_proxy_auto_retry(
                         retry,
                         delay,

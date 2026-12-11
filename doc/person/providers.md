@@ -62,6 +62,8 @@
 
 协议代理的请求避震由 `protocolProxyAutoRetry*` 控制，覆盖可重试的流内容量错误，以及用户选定的 HTTP 错误码；默认 HTTP 列表为空，已交付给客户端的输出不自动重放。`streaming`、`streaming-legacy` 与 `buffered` 沿用上游模式，`request_log.rs` 和 `assets/extensions/proxy-request-status/status.js` 共用请求日志及状态入口。目录外模型映射默认关闭；供应商的 `autoReviewModel` 对 `codex-auto-review` 优先，官方纯 OAuth 和聚合不应用目录外映射。
 
+本地网关遇到明确指向过载或容量不足的上游 HTTP 503（包括 `auth_unavailable` 中包裹的 `server_is_overloaded`）时，优先切换已有候选。只剩当前候选时，在尚未交付输出的生成请求上退避补试一次，遵守 `Retry-After` 和已有冷却；配置了 HTTP 503 避震时使用该配置的预算。只有无可用认证、额度或凭据错误时照常返回，持续过载也保留上游错误。供应商测试和压缩请求不使用这条自动兜底。
+
 供应商代理保存为状态目录的 `relay-proxies.json`，可用 `CODEX_PLUS_PROXY_<ID>` 和进程级 `CODEX_PLUS_PROXY` 覆盖。`http_client.rs::client_for_profile_url` 同时核对目标 URL、供应商代理及系统 PAC，所有环回目标显式直连；连接池按运行时、UA、代理与超时隔离，CA 配置沿用 `CODEX_CA_CERTIFICATE`。提示前缀稳定器由 `relay-features.json` 按供应商显式启用。上述两个旁路文件与日志不随自选设置文件路径迁移。
 
 网关账号的 Token 刷新、额度与模型查询跟随该供应商的代理，支持显式 `direct`；直连模式的纯官方登录仍只用系统代理或代理环境变量。倍率/余额识别区分明确不支持与暂时失败，携带 Key 的探测禁止跨主机重定向。加密推理及压缩内容的拒收记忆按供应商和实际凭据隔离，去掉压缩上下文时在请求日志提示历史内容不可用；严格推理模式保持原拒绝行为。
