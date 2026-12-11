@@ -921,10 +921,11 @@ pub(crate) fn build_model_catalog_json_with_capabilities(
                     json!(crate::aggregate_catalog::catalog_visibility(&entry.slug));
             } else {
                 // 可见性和排序来自原生目录；能力兼容模板可能借用了其他型号的条目。
-                let native =
-                    with_runtime_models(|models| find_catalog_entry(models, &entry.slug).cloned())
-                        .flatten();
-                let bundled = bundled_template_entry(&entry.slug);
+                let native = with_runtime_models(|models| {
+                    find_catalog_entry_at(models, &entry.slug, LookupStage::Exact).cloned()
+                })
+                .flatten();
+                let bundled = bundled_template_entry(&entry.slug, LookupStage::Exact);
                 for key in ["priority", "visibility"] {
                     if let Some(value) = native
                         .as_ref()

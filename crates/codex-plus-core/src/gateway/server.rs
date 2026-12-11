@@ -30,7 +30,7 @@ use crate::gateway::store::{GatewaySettings, GatewayStore, token_matches};
 use crate::launcher::{
     ProxyOpener, ProxyRequestLog, SseSink, current_time_ms, decode_protocol_proxy_request_body,
     handle_protocol_proxy_connection, header_value_from_headers, log_helper_response,
-    non_stream_body_to_responses, write_http_response,
+    non_stream_body_to_responses,
 };
 use crate::protocol_proxy::{ProxySessionHeaders, UpstreamProxyResponse, UpstreamWireApi};
 use crate::settings::SettingsStore;

@@ -170,7 +170,8 @@
     /([A-Za-z_$][\w$]*)\s*==\s*null\s*\|\|\s*!\s*[A-Za-z_$][\w$]*\s*\(\s*\1\s*\)\s*\|\|\s*\1\s*===\s*[A-Za-z_$][\w$]*(?![\w$(])/;
 
   function isCodexPluginBuildFlavorFilter(callback, sample, filtered = null) {
-    if (!Array.isArray(sample) || sample.length === 0 || typeof callback !== "function") return false;
+    if (!Array.isArray(sample) || typeof callback !== "function"
+        || !sample.some((item) => item !== null && typeof item === "object")) return false;
     const source = codexPluginFilterCallbackSource(callback);
     if (!source) return false;
     if (!codexPluginBuildFlavorFilterSourcePattern.test(source)) return false;

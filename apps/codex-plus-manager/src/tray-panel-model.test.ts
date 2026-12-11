@@ -63,7 +63,7 @@ test("托盘面板的关闭按钮只收起窗口，退出按钮独立退出 Code
   assert.equal(close.props.title, "收起面板");
   close.props.onClick();
   assert.deepEqual(calls, [{ command: "tray_panel_action", action: "hide" }]);
-  const quit = controls.find(node => node.props.children.includes("退出 Codex++"));
+  const quit = controls.find(node => node.props.children.includes("退出"));
   assert.ok(quit);
   quit.props.onClick();
   assert.deepEqual(calls[1], { command: "tray_panel_action", action: "quit" });

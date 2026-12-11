@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as skillGroups from "./skill-groups.ts";
+import * as sidebarAgents from "./sidebar-agents.ts";
 import * as skillBatch from "./skill-agent-batch.ts";
 
 type Element = { type: any; props: Record<string, any> };
@@ -56,6 +57,7 @@ function harness(file: string, component: string) {
     "./agent-mcp-model": { MCP_AGENTS: ["codex", "claude", "grok"] },
     "./skill-groups": skillGroups,
     "./skill-agent-batch": skillBatch,
+    "./sidebar-agents": sidebarAgents,
     "./SkillDrawers": {
       ok: (result: { status: string }) => result.status === "ok",
       sourceLabel: (item: { repoKey: string }) => item.repoKey,

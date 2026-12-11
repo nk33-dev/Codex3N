@@ -562,11 +562,6 @@ fn collect_inputs() -> Result<TakeoverInputs, String> {
         debug_port: session_snapshot.debug_port,
         started_at_ms: session_snapshot.started_at_ms,
     };
-    // 「疑似有人在用」要把会话目录整个走一遍，只在真可能接管时才算（每 2 秒一次）。
-    let user_active = matches!(app, AppProbe::Running(_))
-        && !(cdp_ready && session.is_running())
-        && user_seems_active();
-
     let now = Instant::now();
     let inputs = TakeoverInputs {
         enabled,

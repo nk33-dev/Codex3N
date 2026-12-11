@@ -135,11 +135,10 @@
       const official = active.length === 1 && active[0]?.relayMode === "official";
       if (!official && (codexModelCatalog.status !== "ok" || !codexModelCatalogBelongsToProfile(profile))) return [];
     }
-    return uniqueValues([
-      codexModelCatalog.default_model,
-      codexModelCatalog.model,
-      ...(Array.isArray(codexModelCatalog.models) ? codexModelCatalog.models : []),
-    ]);
+    const models = Array.isArray(codexModelCatalog.models) ? codexModelCatalog.models : [];
+    const defaultModel = codexModelCatalog.default_model;
+    const usableDefault = codexModelCatalog.model_provider !== "codex-plus-gateway" || models.includes(defaultModel);
+    return uniqueValues([usableDefault ? defaultModel : "", codexModelCatalog.model, ...models]);
   }
 
   function codexModelSettingsSource(settings) {
@@ -869,19 +868,6 @@
       }
     });
     if (customModels.length && codexModelCatalog.status === "ok") {
-      if (hostId === "local" && codexModelCatalog?.model_provider === "codex-plus-gateway") {
-        const defaultModel = typeof codexModelCatalog.default_model === "string"
-          ? codexModelCatalog.default_model.trim() : "";
-        if (defaultModel) {
-          models.forEach((item) => {
-            const nextDefault = item.model === defaultModel;
-            if (item.isDefault !== nextDefault) {
-              item.isDefault = nextDefault;
-              changed = true;
-            }
-          });
-        }
-      }
       if (sortModelChoices(models, (item) => item.model)) changed = true;
       models.forEach((item, index) => {
         if (item.priority !== index) {

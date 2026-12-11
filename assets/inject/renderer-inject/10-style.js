@@ -2312,7 +2312,7 @@
       .codex-plus-skin-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9;
         background: linear-gradient(135deg, color-mix(in srgb, var(--codex-plus-switch-on, #0285ff) 16%, var(--codex-plus-settings-card-bg)), color-mix(in srgb, var(--codex-plus-text) 7%, var(--codex-plus-settings-card-bg))) center / cover no-repeat;
         color: var(--codex-plus-text-secondary); font-size: 22px; font-weight: 600; letter-spacing: .04em; }
-      .codex-plus-skin-thumb { position: relative; }
+      .codex-plus-skin-thumb { position: relative; overflow: hidden; }
       .codex-plus-skin-thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; visibility: hidden; }
       .codex-plus-skin-thumb[data-loaded="true"] > img { visibility: visible; }
       .codex-plus-skin-thumb[data-loaded="true"] span { display: none; }

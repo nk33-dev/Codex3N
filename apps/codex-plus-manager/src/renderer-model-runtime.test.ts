@@ -400,12 +400,12 @@ function catalogLoaderRuntime(read: () => Promise<unknown>, now: () => number,
     const codexPlusEmitExtensionEvent = () => {};
     ${runtimeSource("previousCodexModelCatalogRuntime", "codexModelCatalog",
       "codexModelCatalogLoadedAt", "codexModelCatalogPromise", "codexModelCatalogRevision",
-      "codexModelCatalogRuntime", "patchModelJsonResponse", "patchStatsigModelDynamicConfig",
+      "codexModelCatalogRuntime", "handleGatewayAgentReset", "patchModelJsonResponse", "patchStatsigModelDynamicConfig",
       "recordModelListRequest", "patchMcpModelResponseData", "refreshCodexNativeModelQueries",
       "scheduleCodexModelCatalogRetry", "syncCodexPlusGroupModelQueries", "loadCodexModelCatalog")}
     window.__codexPlusModelCatalogRuntime = codexModelCatalogRuntime;
     return loadCodexModelCatalog;
-  `)({ setTimeout: () => 0 }, read, { now }, render, schedule);
+  `)({ setTimeout: () => 0, addEventListener() {}, removeEventListener() {} }, read, { now }, render, schedule);
 }
 
 test("相同目录刷新不重绘菜单，也不重启白名单补扫", async () => {

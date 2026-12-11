@@ -2795,6 +2795,7 @@ window.__CODEX_PLUS_PLUGIN_MARKETPLACES__ = [{{
   plugins: [{{ id: "alpha@fixture-local", name: "alpha", marketplaceName: "fixture-local" }}],
 }}];
 const api = window.__codexPlusPluginMarketplaceTest;
+api.setBackendSettings({{ enhancementsEnabled: true, codexAppPluginMarketplaceUnlock: true }});
 api.reset();
 const nativeFunctionToString = Function.prototype.toString;
 let functionToStringCalls = 0;

@@ -1578,7 +1578,6 @@
     "命令执行前先走权限审批流程。": "Route commands through permission approval before running.",
     "命令执行走审批": "Approve Command Execution",
     "命令输出、读文件等单次工具结果进上下文前截到多少 token。调小更省上下文，但模型可能看不到完整输出。": "Max tokens kept per tool output (command output, file reads, etc.) before entering context. Lower saves context, but the model may miss full output.",
-    "命名": "Titles",
     "命名成员": "Title member",
     "响应 MCP 工具列表变更": "React to MCP Tool List Changes",
     "回包处理超时": "Response handling timed out",
@@ -2648,7 +2647,6 @@
     "社区": "Community",
     "社区拓展": "Community",
     "社区拓展已关闭，不会访问 GitHub。": "Community extensions are off; GitHub is not contacted.",
-    "社区拓展排序": "Sort community extensions",
     "社区拓展未经 Codex++ 审核": "Community extensions are not reviewed by Codex++",
     "社区拓展未经 Codex++ 审核，安装前会列出它声明的全部权限。": "Community extensions are not reviewed by Codex++. All declared permissions are listed before installation.",
     "社区拓展读取失败。": "Failed to load community extensions.",
@@ -6771,7 +6769,7 @@
       .codex-plus-skin-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9;
         background: linear-gradient(135deg, color-mix(in srgb, var(--codex-plus-switch-on, #0285ff) 16%, var(--codex-plus-settings-card-bg)), color-mix(in srgb, var(--codex-plus-text) 7%, var(--codex-plus-settings-card-bg))) center / cover no-repeat;
         color: var(--codex-plus-text-secondary); font-size: 22px; font-weight: 600; letter-spacing: .04em; }
-      .codex-plus-skin-thumb { position: relative; }
+      .codex-plus-skin-thumb { position: relative; overflow: hidden; }
       .codex-plus-skin-thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; visibility: hidden; }
       .codex-plus-skin-thumb[data-loaded="true"] > img { visibility: visible; }
       .codex-plus-skin-thumb[data-loaded="true"] span { display: none; }
@@ -27848,7 +27846,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     /([A-Za-z_$][\w$]*)\s*==\s*null\s*\|\|\s*!\s*[A-Za-z_$][\w$]*\s*\(\s*\1\s*\)\s*\|\|\s*\1\s*===\s*[A-Za-z_$][\w$]*(?![\w$(])/;
 
   function isCodexPluginBuildFlavorFilter(callback, sample, filtered = null) {
-    if (!Array.isArray(sample) || sample.length === 0 || typeof callback !== "function") return false;
+    if (!Array.isArray(sample) || typeof callback !== "function"
+        || !sample.some((item) => item !== null && typeof item === "object")) return false;
     const source = codexPluginFilterCallbackSource(callback);
     if (!source) return false;
     if (!codexPluginBuildFlavorFilterSourcePattern.test(source)) return false;
@@ -27875,7 +27874,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     /filter\s*\(\s*([A-Za-z_$][\w$]*)\s*=>\s*!\s*[A-Za-z_$][\w$]*\s*\.includes\s*\(\s*\1\s*\.name\s*\)/;
 
   function isCodexPluginMarketplaceHiddenFilter(callback, sample, filtered = null) {
-    if (!Array.isArray(sample) || sample.length === 0 || typeof callback !== "function") return false;
+    if (!Array.isArray(sample) || typeof callback !== "function"
+        || !sample.some((item) => item !== null && typeof item === "object")) return false;
     const source = codexPluginFilterCallbackSource(callback);
     if (!source) return false;
     if (!codexPluginHiddenFilterSourcePattern.test(source)) return false;
@@ -28300,6 +28300,10 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       requestProfile: pluginMarketplaceRequestProfile,
       isBuildFlavorFilter: isCodexPluginBuildFlavorFilter,
       isHiddenMarketplaceFilter: isCodexPluginMarketplaceHiddenFilter,
+      setBackendSettings: (settings) => {
+        codexPlusBackendSettings = settings;
+        codexPlusBackendSettingsLoaded = true;
+      },
       setCodexAppVersion: (version) => {
         codexPlusBackendSettings.codexAppVersion = String(version || "");
       },
@@ -30525,11 +30529,10 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       const official = active.length === 1 && active[0]?.relayMode === "official";
       if (!official && (codexModelCatalog.status !== "ok" || !codexModelCatalogBelongsToProfile(profile))) return [];
     }
-    return uniqueValues([
-      codexModelCatalog.default_model,
-      codexModelCatalog.model,
-      ...(Array.isArray(codexModelCatalog.models) ? codexModelCatalog.models : []),
-    ]);
+    const models = Array.isArray(codexModelCatalog.models) ? codexModelCatalog.models : [];
+    const defaultModel = codexModelCatalog.default_model;
+    const usableDefault = codexModelCatalog.model_provider !== "codex-plus-gateway" || models.includes(defaultModel);
+    return uniqueValues([usableDefault ? defaultModel : "", codexModelCatalog.model, ...models]);
   }
 
   function codexModelSettingsSource(settings) {
@@ -31259,19 +31262,6 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       }
     });
     if (customModels.length && codexModelCatalog.status === "ok") {
-      if (hostId === "local" && codexModelCatalog?.model_provider === "codex-plus-gateway") {
-        const defaultModel = typeof codexModelCatalog.default_model === "string"
-          ? codexModelCatalog.default_model.trim() : "";
-        if (defaultModel) {
-          models.forEach((item) => {
-            const nextDefault = item.model === defaultModel;
-            if (item.isDefault !== nextDefault) {
-              item.isDefault = nextDefault;
-              changed = true;
-            }
-          });
-        }
-      }
       if (sortModelChoices(models, (item) => item.model)) changed = true;
       models.forEach((item, index) => {
         if (item.priority !== index) {
@@ -53820,11 +53810,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     if (!root) return;
     const activeTheme = (codexPlusSkinState.data?.themes || []).find((item) => item.active);
     if (!activeTheme) return;
-    const thumb = root.querySelector(`[data-skin-preview="${CSS.escape(activeTheme.key)}"]`);
-    if (!(thumb instanceof HTMLElement)) return;
-    thumb.style.backgroundPosition = `${adjust.offsetX}% ${adjust.offsetY}%`;
-    thumb.style.filter = adjust.blur > 0 ? `blur(${Math.max(1, Math.round(adjust.blur / 3))}px)` : "";
-    thumb.style.backgroundSize = adjust.scale > 100 ? `${adjust.scale}% auto` : "";
+    const image = root.querySelector(`[data-skin-preview="${CSS.escape(activeTheme.key)}"] img[data-skin-thumbnail]`);
+    image?.setAttribute("style", codexPlusSkinPreviewAdjustStyle(adjust));
   }
 
   async function codexPlusSkinSetWallpaperAdjust(next) {

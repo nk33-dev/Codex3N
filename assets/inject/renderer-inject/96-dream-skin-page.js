@@ -171,11 +171,8 @@
     if (!root) return;
     const activeTheme = (codexPlusSkinState.data?.themes || []).find((item) => item.active);
     if (!activeTheme) return;
-    const thumb = root.querySelector(`[data-skin-preview="${CSS.escape(activeTheme.key)}"]`);
-    if (!(thumb instanceof HTMLElement)) return;
-    thumb.style.backgroundPosition = `${adjust.offsetX}% ${adjust.offsetY}%`;
-    thumb.style.filter = adjust.blur > 0 ? `blur(${Math.max(1, Math.round(adjust.blur / 3))}px)` : "";
-    thumb.style.backgroundSize = adjust.scale > 100 ? `${adjust.scale}% auto` : "";
+    const image = root.querySelector(`[data-skin-preview="${CSS.escape(activeTheme.key)}"] img[data-skin-thumbnail]`);
+    image?.setAttribute("style", codexPlusSkinPreviewAdjustStyle(adjust));
   }
 
   async function codexPlusSkinSetWallpaperAdjust(next) {

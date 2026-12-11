@@ -213,11 +213,11 @@ describe("gateway Agent default in the native model list", () => {
     api.syncNativeModelQueries();
     assert.equal(writes, 1);
     assert.deepEqual(query.state.data.data.filter(row => row.model.startsWith("group/")), [
-      { ...group, displayName: "Friendly group", description: "Updated description" },
+      { ...group, displayName: "Friendly group", description: "Updated description", hidden: true, priority: 0 },
     ]);
 
     api.setBackendSettings({
-      relayProfilesEnabled: true, activeRelayId: "codex-plus-gateway",
+      relayProfilesEnabled: true, activeRelayId: "codex-plus-gateway", codexAppIncludeNativeModels: false,
       relayProfiles: [{ id: "codex-plus-gateway", relayMode: "pureApi" }],
     });
     api.syncNativeModelQueries();

@@ -2327,10 +2327,10 @@ pub async fn save_gateway_provider_windows(
     id: String,
     windows: std::collections::BTreeMap<String, u64>,
     fallback: Option<u64>,
-    auto_compact: Option<codex_plus_core::gateway::store::ProviderAutoCompact>,
+    compaction: Option<codex_plus_core::gateway::store::ProviderCompaction>,
 ) -> CommandResult<Option<GatewayPayload>> {
     run_provider_save(move || {
-        save_gateway_provider_windows_blocking(id, windows, fallback, auto_compact)
+        save_gateway_provider_windows_blocking(id, windows, fallback, compaction)
     })
     .await
 }

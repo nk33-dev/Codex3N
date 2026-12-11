@@ -6,7 +6,8 @@
     /filter\s*\(\s*([A-Za-z_$][\w$]*)\s*=>\s*!\s*[A-Za-z_$][\w$]*\s*\.includes\s*\(\s*\1\s*\.name\s*\)/;
 
   function isCodexPluginMarketplaceHiddenFilter(callback, sample, filtered = null) {
-    if (!Array.isArray(sample) || sample.length === 0 || typeof callback !== "function") return false;
+    if (!Array.isArray(sample) || typeof callback !== "function"
+        || !sample.some((item) => item !== null && typeof item === "object")) return false;
     const source = codexPluginFilterCallbackSource(callback);
     if (!source) return false;
     if (!codexPluginHiddenFilterSourcePattern.test(source)) return false;
@@ -431,6 +432,10 @@
       requestProfile: pluginMarketplaceRequestProfile,
       isBuildFlavorFilter: isCodexPluginBuildFlavorFilter,
       isHiddenMarketplaceFilter: isCodexPluginMarketplaceHiddenFilter,
+      setBackendSettings: (settings) => {
+        codexPlusBackendSettings = settings;
+        codexPlusBackendSettingsLoaded = true;
+      },
       setCodexAppVersion: (version) => {
         codexPlusBackendSettings.codexAppVersion = String(version || "");
       },

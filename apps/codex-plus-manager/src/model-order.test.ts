@@ -108,7 +108,7 @@ test("原生隐藏标记可修正旧列表，显式配置同一型号时仍可�
     const codexPlusModelNames=()=>custom, codexPlusModelMetadata=model=>({hidden:!custom.includes(model)});
     const applyCodexPlusModelMetadata=()=>false, sortModelChoices=()=>false;
     const codexPlusModelDescriptor=model=>({model,hidden:false});
-    const codexModelCatalog={status:"ok"};
+    const codexModelCatalog={status:"ok"}, gatewayAgentDefaultSlug=()=>"";
     ${renderer.slice(start, end)}
     return patchModelArray;
   `)(custom);

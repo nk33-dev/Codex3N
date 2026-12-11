@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadCachedAds, saveCachedAds, ADS_CACHE_STORAGE_KEY } from "./ads-cache.ts";
 import { sponsorPresets } from "./presets.ts";
-import { gatewayPresets } from "./gateway-model.ts";
+import { gatewayPresets, toGatewayPreset } from "./gateway-model.ts";
 import { EN_PLAIN } from "./i18n-en.ts";
 import type { AdsResult } from "./app-types.ts";
 
@@ -115,7 +115,7 @@ test("赞助商预设缺失 apiKeyUrl 时回落到 websiteUrl", () => {
       },
     ],
   }, new Date(2026, 11, 9));
-  assert.equal(presets[0]?.apiKeyUrl, "https://apikey.fan");
+  assert.equal(toGatewayPreset(presets[0], "relay").apiKeyUrl, "https://apikey.fan");
   assert.ok(!gatewayPresets().some((item) => item.key === "apikeyfun"));
 });
 

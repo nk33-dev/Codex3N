@@ -81,6 +81,8 @@
       "control": "bool",
       "title": "混入原生模型",
       "description": "在当前供应商目录中保留 Codex 原生模型。",
+      "titleEn": "Include native models",
+      "descriptionEn": "Keep the native Codex models in the current provider catalog.",
       "surfaces": [
         "manager",
         "codex"
@@ -93,6 +95,8 @@
       "control": "bool",
       "title": "低功耗模式",
       "description": "减少循环动画，并将非仓库和失败的 Git 查询缓存 30 秒。保存后生效。",
+      "titleEn": "Low power mode",
+      "descriptionEn": "Reduce looping animations and cache failed Git lookups and non-repository results for 30 seconds. Applies after saving.",
       "surfaces": [
         "manager",
         "codex"

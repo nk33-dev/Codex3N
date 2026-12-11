@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import ts from "typescript";
+import { WINDOW_VISIBILITY_EVENT } from "./window-visibility.ts";
 import { createVisibleRefresh } from "./manager-lifecycle.ts";
 
 const source = (await readFile(new URL("./use-manager-lifecycle.ts", import.meta.url), "utf8"))
@@ -20,8 +21,14 @@ test("Codex 设置页启用接管轮询，隐藏和卸载后的微信响应不�
   const js = ts.transpileModule(polling, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
   let dispose!: () => void;
-  const usePolling = new Function("useRef", "useEffect", "document", "window", js + "\nreturn usePolling;")(
-    (current: unknown) => ({ current }), (effect: () => () => void) => { dispose = effect(); }, doc,
+  const usePolling = new Function("useRef", "useEffect", "isWindowVisible", "subscribeWindowVisibility", "window", js + "\nreturn usePolling;")(
+    (current: unknown) => ({ current }), (effect: () => () => void) => { dispose = effect(); },
+    () => doc.visibilityState === "visible",
+    (notify: (visible: boolean) => void) => {
+      const changed = () => notify(doc.visibilityState === "visible");
+      doc.addEventListener("visibilitychange", changed);
+      return () => doc.removeEventListener("visibilitychange", changed);
+    },
     { setTimeout: () => 1, clearTimeout() {} },
   );
   const guards: Array<() => boolean> = [];
@@ -49,7 +56,7 @@ function harness(readVisible: () => Promise<boolean> = async () => true) {
   const win = new EventTarget();
   let pendingCalls = 0;
   let visible = false;
-  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window",
+  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window", "WINDOW_VISIBILITY_EVENT",
     `${compiled}\nreturn useManagerLifecycle;`,
   )(
     (effect: () => () => void) => effects.push(effect),
@@ -60,7 +67,7 @@ function harness(readVisible: () => Promise<boolean> = async () => true) {
       return () => events.delete(name);
     },
     () => ({ isVisible: readVisible, isMinimized: async () => false }),
-    createVisibleRefresh, doc, win,
+    createVisibleRefresh, doc, win, WINDOW_VISIBILITY_EVENT,
   );
   useLifecycle({
     ready: true, weixinActive: false,
@@ -84,12 +91,12 @@ test("隐藏事件后收到导航通知不会重启刷新，恢复显示时补�
   t.after(h.dispose);
   await setImmediate();
   assert.equal(h.pendingCalls(), 1);
-  h.emit("manager-visibility-changed", false);
+  h.emit(WINDOW_VISIBILITY_EVENT, false);
   h.emit("manager-navigation-requested", true);
   t.mock.timers.tick(90_000);
   assert.equal(h.visible(), false);
   assert.equal(h.pendingCalls(), 1);
-  h.emit("manager-visibility-changed", true);
+  h.emit(WINDOW_VISIBILITY_EVENT, true);
   await setImmediate();
   assert.equal(h.pendingCalls(), 2);
 });
@@ -99,7 +106,7 @@ test("启动可见性查询的旧响应不能覆盖后到的隐藏事件", async
   const h = harness(() => new Promise<boolean>((done) => { resolve = done; }));
   t.after(h.dispose);
   await setImmediate();
-  h.emit("manager-visibility-changed", false);
+  h.emit(WINDOW_VISIBILITY_EVENT, false);
   resolve(true);
   await setImmediate();
   assert.equal(h.visible(), false);
@@ -139,7 +146,7 @@ test("多开页复用可见性队列，慢请求和销毁后的响应不继续�
   let calls = 0;
   let current!: () => boolean;
   let finish!: () => void;
-  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window",
+  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window", "WINDOW_VISIBILITY_EVENT",
     `${compiled}\nreturn useManagerLifecycle;`,
   )(
     (effect: () => (() => void) | void) => effects.push(effect),
@@ -147,7 +154,7 @@ test("多开页复用可见性队列，慢请求和销毁后的响应不继续�
     () => [true, () => {}],
     async () => () => {},
     () => ({ isVisible: async () => true, isMinimized: async () => false }),
-    createVisibleRefresh, new EventTarget(), new EventTarget(),
+    createVisibleRefresh, new EventTarget(), new EventTarget(), WINDOW_VISIBILITY_EVENT,
   );
   useLifecycle({
     ready: true, weixinActive: false, multiLaunchActive: true,
@@ -179,7 +186,7 @@ test("自动接管复用可见性队列，慢请求和销毁后的响应不继�
   let calls = 0;
   let current!: () => boolean;
   let finish!: () => void;
-  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window",
+  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window", "WINDOW_VISIBILITY_EVENT",
     `${compiled}\nreturn useManagerLifecycle;`,
   )(
     (effect: () => (() => void) | void) => effects.push(effect),
@@ -187,7 +194,7 @@ test("自动接管复用可见性队列，慢请求和销毁后的响应不继�
     () => [true, () => {}],
     async () => () => {},
     () => ({ isVisible: async () => true, isMinimized: async () => false }),
-    createVisibleRefresh, new EventTarget(), new EventTarget(),
+    createVisibleRefresh, new EventTarget(), new EventTarget(), WINDOW_VISIBILITY_EVENT,
   );
   useLifecycle({
     ready: true, weixinActive: false, autoTakeoverActive: true,
@@ -219,7 +226,7 @@ test("Codex 运行状态复用可见性队列，慢请求不重叠且销毁后�
   let calls = 0;
   let current!: () => boolean;
   let finish!: () => void;
-  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window",
+  const useLifecycle = new Function("useEffect", "useRef", "useState", "listen", "getCurrentWindow", "createVisibleRefresh", "document", "window", "WINDOW_VISIBILITY_EVENT",
     `${compiled}\nreturn useManagerLifecycle;`,
   )(
     (effect: () => (() => void) | void) => effects.push(effect),
@@ -227,7 +234,7 @@ test("Codex 运行状态复用可见性队列，慢请求不重叠且销毁后�
     () => [true, () => {}],
     async () => () => {},
     () => ({ isVisible: async () => true, isMinimized: async () => false }),
-    createVisibleRefresh, new EventTarget(), new EventTarget(),
+    createVisibleRefresh, new EventTarget(), new EventTarget(), WINDOW_VISIBILITY_EVENT,
   );
   useLifecycle({
     ready: true, weixinActive: false,

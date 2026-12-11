@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../../../assets/inject/renderer-inject/96-dream-skin-page.js", import.meta.url), "utf8");
 const file = ts.createSourceFile("96-dream-skin-page.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const functions = ["codexPlusSkinLocalCards", "codexPlusSkinThemeSwatch", "codexPlusSkinRemoteThumb", "codexPlusSkinThumbnailStatus", "codexPlusSkinButton"].map((name) => {
+const functions = ["codexPlusSkinLocalCards", "codexPlusSkinSafePreviewUrl", "codexPlusSkinWallpaperAdjust", "codexPlusSkinPreviewAdjustStyle", "codexPlusSkinThemeSwatch", "codexPlusSkinRemoteThumb", "codexPlusSkinThumbnailStatus", "codexPlusSkinButton"].map((name) => {
   const node = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert.ok(node, name);
   return node.getText(file);

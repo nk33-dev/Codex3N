@@ -15,6 +15,8 @@ const sessionConnection = serviceTier.slice(serviceTier.indexOf("  function code
 const methodFunction = model.slice(model.indexOf("  function appServerModelRequestMethod("), model.indexOf("  function patchAppServerModelResult("));
 const clientPatch = native.slice(native.indexOf("  function patchPluginMarketplaceRequestClient("), native.indexOf("  function patchPluginMarketplaceRequestMessage("));
 const transportPatch = native.slice(native.indexOf("  function installPluginMarketplaceBridgePatch("), native.indexOf("  const pluginMarketplaceRequestPatchMaxMisses"));
+const restoreTransport = native.slice(native.indexOf("  function restorePluginMarketplaceWindowEventPatch("),
+  native.indexOf("  function restorePluginMarketplaceRequestPatch("));
 const prototypePatch = model.slice(model.indexOf("    function installCodexAppServerClientPrototypePatch("), model.indexOf("  const appServerModelRequestPatchMaxMisses"));
 // 原型补丁里经旁支保存（#2660）包装原生请求；辅助函数定义在截取范围外，需要一并带上。
 const sideChatSend = model.slice(model.indexOf("  async function sendAppServerRequestThroughExchange("), model.indexOf("  // issue #2177："));
@@ -159,7 +161,8 @@ function fixture(handler, { enabled = true, server = null, withRpc = false } = {
   if (!contextSymbol.dispose) Object.defineProperty(contextSymbol, "dispose", { value: Symbol.dispose });
   const parse = vm.runInContext("(text) => JSON.parse(text)", context);
   const revive = (value) => parse(JSON.stringify(value));
-  vm.runInContext(`${methodFunction}\n${sessionConnection}\n${adapter}\n${clientPatch}\n${transportPatch}\n${sideChatSend}\n${prototypePatch}\n${withRpc ? rpc : ""}\nglobalThis.api = {
+  vm.runInContext(`${methodFunction}\n${sessionConnection}\n${adapter}\n${clientPatch}\n${transportPatch}
+${restoreTransport}\n${sideChatSend}\n${prototypePatch}\n${withRpc ? rpc : ""}\nglobalThis.api = {
     intercept: codexPlusPluginNativeInterceptClient, operation: codexPlusPluginNativeOperation,
     outgoing: codexPlusPluginNativeInterceptOutgoing, incoming: codexPlusPluginNativeInterceptIncoming,
     patchClient: patchPluginMarketplaceRequestClient, patchBridge: installPluginMarketplaceBridgePatch,

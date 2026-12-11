@@ -774,7 +774,7 @@ test("Codex 在它自己的窗口里退出后，侧栏 / 顶栏的运行状态�
   assert.match(text, /const codexRunningPollMs = 5_000/);
   assert.match(entry, /codexRunningPollMs, \{ immediate: false \}/);
   const polling = readSource("./use-polling.ts");
-  assert.match(polling, /if \(running \|\| cancelled \|\| document.visibilityState !== "visible"\) return/);
+  assert.match(polling, /if \(running \|\| cancelled \|\| !isWindowVisible\(\)\) return/);
   assert.match(polling, /requestRevision === visibilityRevision/);
 });
 
