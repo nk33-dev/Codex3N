@@ -1438,7 +1438,7 @@ pub(crate) fn sync_webview_visibility<R: tauri::Runtime>(
     } else {
         let _ = webview.hide();
     }
-    let _ = window.emit(WINDOW_VISIBILITY_EVENT, visible);
+    let _ = window.emit_to(window.label(), WINDOW_VISIBILITY_EVENT, visible);
 }
 
 #[tauri::command]

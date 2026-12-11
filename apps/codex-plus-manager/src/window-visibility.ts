@@ -6,6 +6,7 @@
  */
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export const WINDOW_VISIBILITY_EVENT = "codex-plus-window-visibility";
 
@@ -51,7 +52,7 @@ function ensureWired() {
           hostVisible = event.payload;
           notifyIfChanged();
         }
-      }).catch(() => undefined);
+      }, { target: getCurrentWindow().label }).catch(() => undefined);
     }
   } catch {
     // 非 Tauri（浏览器预览 / Node 单测）环境下静默退回 document.visibilityState。

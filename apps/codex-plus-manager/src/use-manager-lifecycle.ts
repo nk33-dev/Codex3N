@@ -70,7 +70,7 @@ export function useManagerLifecycle(options: ManagerLifecycleOptions) {
           visibilityRevision += 1;
           nativeVisible = payload;
           updateVisibility();
-        })),
+        }, { target: getCurrentWindow().label })),
         // 导航通知不代表 show 成功，不能用它覆盖原生隐藏状态。
         register(listen(MANAGER_NAVIGATION_EVENT, () => pending.request())),
       ]);
