@@ -988,24 +988,8 @@ where
         }
         timeline.mark("sanitize_historical_model_suffixes_done", 50);
         // issue #2081：切换时只记录了待迁移项，这里 Codex 尚未启动，再回填旧会话模型。
-        match crate::codex_sqlite::apply_pending_thread_model_migration(
-            &home,
-            settings.thread_model_follow_switch_enabled,
-        ) {
-            Ok(0) => {}
-            Ok(updated) => {
-                let _ = crate::diagnostic_log::append_diagnostic_log(
-                    "launcher.thread_model_migration",
-                    serde_json::json!({ "updated": updated }),
-                );
-            }
-            Err(error) => {
-                let _ = crate::diagnostic_log::append_diagnostic_log(
-                    "launcher.thread_model_migration_failed",
-                    serde_json::json!({ "error": error.to_string() }),
-                );
-            }
-        }
+        // 必须在下面的 align_live_config_model_with_goal_thread 之后执行（#3441）：
+        // 对齐要先看到待迁移记录，才能不把用户刚明确切过去的默认模型拉回旧模型。
         // issue #2632：纯 API 供应商下 Work 视图要求 ChatGPT 账号身份，发送即失败。
         // 开关打开时在 Codex 启动前把详情模式写回 Codex 视图；失败不阻断启动。
         match crate::work_view::apply_detail_mode_preference(&home, &settings) {
@@ -1050,6 +1034,26 @@ where
                         }),
                     );
                 }
+            }
+        }
+        // issue #2081：消费待迁移记录，回填旧会话模型。放在目标模型对齐之后
+        // （#3441）：对齐要先看到记录，才能不把用户刚明确切过去的默认模型拉回旧模型。
+        match crate::codex_sqlite::apply_pending_thread_model_migration(
+            &home,
+            settings.thread_model_follow_switch_enabled,
+        ) {
+            Ok(0) => {}
+            Ok(updated) => {
+                let _ = crate::diagnostic_log::append_diagnostic_log(
+                    "launcher.thread_model_migration",
+                    serde_json::json!({ "updated": updated }),
+                );
+            }
+            Err(error) => {
+                let _ = crate::diagnostic_log::append_diagnostic_log(
+                    "launcher.thread_model_migration_failed",
+                    serde_json::json!({ "error": error.to_string() }),
+                );
             }
         }
         if protocol_proxy_enabled {
@@ -1235,6 +1239,11 @@ where
     }
 }
 
+/// 供 launcher 激活已有实例等路径复用：按设置对齐 `~/.codex` 并确保兼容服务在线（#3618）。
+pub async fn ensure_chatgpt_compat_reconciled(home: &Path, settings: &BackendSettings) {
+    reconcile_chatgpt_compat(home, settings).await;
+}
+
 /// 按开关对齐兼容服务：写入 / 还原 `~/.codex`，起 / 停本地服务。只记日志，不返回错误。
 async fn reconcile_chatgpt_compat(home: &Path, settings: &BackendSettings) {
     // 当前供应商用不了本地账号：设置也退回「不登录」，不再每次启动都试着写、再被拒。
@@ -1289,6 +1298,15 @@ fn chatgpt_compat_launch_env(settings: &BackendSettings) -> Vec<(&'static str, S
             Vec::new()
         }
     }
+}
+
+/// 启动 Codex 桌面端时需要透传的额外环境变量（兼容服务 + 可选跳过云会话连接，#3435）。
+fn codex_launch_env(settings: &BackendSettings) -> Vec<(&'static str, String)> {
+    let mut env = chatgpt_compat_launch_env(settings);
+    if settings.codex_app_skip_cloud_session {
+        env.push(("CODEX_APP_SERVER_FORCE_CLI", "1".to_string()));
+    }
+    env
 }
 
 /// 兼容服务开着时追加的启动参数：信任兼容服务证书的公钥指纹。
@@ -1659,11 +1677,13 @@ impl LaunchHooks for DefaultLaunchHooks {
         // -PreventBreakaway` 让 wrapper 及其子进程都带该 AppId 的包身份，wrapper 内再带
         // 上实例自己的 CODEX_HOME / --user-data-dir / 调试端口拉起 exe。该 cmdlet 属
         // 非契约接口，失败时按下面的 fallback 退回原有按路径启动（至少不比旧行为更差）。
+        let launch_extra_env = codex_launch_env(_settings);
         if cfg!(windows) && isolated_multi_instance {
             match launch_packaged_multi_instance(
                 app_dir,
                 debug_port,
                 &launch_extra_args,
+                &launch_extra_env,
                 instance.state_dir.as_deref(),
                 instance.codex_home.as_deref(),
                 instance.sqlite_home.as_deref(),
@@ -1755,6 +1775,34 @@ impl LaunchHooks for DefaultLaunchHooks {
                         );
                     }
                 }
+                // 需要透传自定义启动环境变量（如 CODEX_APP_SERVER_FORCE_CLI=1，#3435）时，
+                // AUMID 激活无法携带环境变量，直接走包上下文 wrapper 以确保环境变量生效。
+                #[cfg(windows)]
+                if !launch_extra_env.is_empty() {
+                    let executable = crate::app_paths::build_codex_executable(app_dir);
+                    let discovered_pid = launch_packaged_main_in_package_context(
+                        app_dir,
+                        app_user_model_id,
+                        debug_port,
+                        &launch_extra_args,
+                        &launch_extra_env,
+                        true,
+                    )
+                    .await?;
+                    let process = discovered_pid.and_then(|pid| {
+                        crate::windows_integration::TrackedWindowsProcess::capture(pid, &executable)
+                            .ok()
+                            .flatten()
+                    });
+                    *self.packaged_executable.lock().await = Some(executable);
+                    *self.packaged_activation_process.lock().await = process;
+                    *self.packaged_launch_identity.lock().await = None;
+                    return Ok(CodexLaunch::PackagedActivation {
+                        app_user_model_id: app_user_model_id.clone(),
+                        arguments: arguments.clone(),
+                        process_id: discovered_pid,
+                    });
+                }
                 // 激活前留一条记录：日志停在这里就说明卡在激活调用本身（#2795）。
                 let _ = crate::diagnostic_log::append_diagnostic_log(
                     "launcher.packaged_activation_begin",
@@ -1805,22 +1853,32 @@ impl LaunchHooks for DefaultLaunchHooks {
                                         "debug_port": debug_port,
                                     }),
                                 );
-                                launch_packaged_main_in_package_context(
+                                let discovered_pid = launch_packaged_main_in_package_context(
                                     app_dir,
                                     app_user_model_id,
                                     debug_port,
                                     &launch_extra_args,
+                                    &launch_extra_env,
+                                    false,
                                 )
                                 .await?;
+                                let process = discovered_pid.and_then(|pid| {
+                                    crate::windows_integration::TrackedWindowsProcess::capture(
+                                        pid,
+                                        &executable,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                });
                                 *self.packaged_executable.lock().await = Some(executable);
-                                *self.packaged_activation_process.lock().await = None;
+                                *self.packaged_activation_process.lock().await = process;
                                 *self.packaged_launch_identity.lock().await = None;
-                                // 包上下文里拉起的是 cmd.exe，拿不到应用进程 PID；
-                                // 退出等待按调试端口归属去发现实际进程。
+                                // 若能从调试端口监听表反查到实际主进程 PID（#3504），直接回填；
+                                // 否则退出等待仍按调试端口归属去发现实际进程。
                                 return Ok(CodexLaunch::PackagedActivation {
                                     app_user_model_id: app_user_model_id.clone(),
                                     arguments: arguments.clone(),
-                                    process_id: None,
+                                    process_id: discovered_pid,
                                 });
                             }
                             *self.packaged_executable.lock().await = Some(executable);
@@ -1910,12 +1968,11 @@ impl LaunchHooks for DefaultLaunchHooks {
                 }
             };
             let mut command = build_macos_open_command(app_dir, debug_port, &launch_extra_args);
-            // 兼容服务的后端地址和证书用 `open --env` 传给 Codex；必须放在 `--args` 之前，
-            // 之后的内容会原样变成 Codex 的命令行参数。
-            let env_args: Vec<String> = chatgpt_compat_launch_env(_settings)
-                .into_iter()
-                .flat_map(|(key, value)| ["--env".to_string(), format!("{key}={value}")])
-                .collect();
+            let no_proxy_env = crate::proxy::codex_launch_no_proxy_env();
+            // 兼容服务的后端地址/证书与回环直连 NO_PROXY 都必须用 `open --env` 传给目标 `.app`
+            // （macOS LaunchServices 不会把 `open` 进程自身环境透传给拉起的应用，#3618）；
+            // `--env` 必须放在 `--args` 之前，之后的内容会原样变成 Codex 的命令行参数。
+            let env_args = macos_open_env_args(&launch_extra_env, &no_proxy_env);
             if let Some(index) = command.iter().position(|part| part == "--args") {
                 command.splice(index..index, env_args);
             }
@@ -1924,8 +1981,7 @@ impl LaunchHooks for DefaultLaunchHooks {
                 .ok_or_else(|| anyhow::anyhow!("macOS open command is empty"))?;
             let child = Command::new(executable)
                 .args(&command[1..])
-                // `open` 会把自身环境带给新启动的应用：回环地址不走系统代理（issue #3131）。
-                .envs(crate::proxy::codex_launch_no_proxy_env())
+                .envs(no_proxy_env)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -1947,8 +2003,8 @@ impl LaunchHooks for DefaultLaunchHooks {
             .args(&command[1..])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            // 兼容服务开着时，后端地址和本地证书随进程环境带给桌面。
-            .envs(chatgpt_compat_launch_env(_settings));
+            // 兼容服务与额外启动开关的环境变量随进程环境带给桌面。
+            .envs(launch_extra_env.iter().map(|(k, v)| (*k, v.as_str())));
         if let Some(user_data_dir) = multi_instance_user_data_dir_from_args(&launch_extra_args) {
             child_command.env("CODEX_ELECTRON_USER_DATA_PATH", user_data_dir);
         } else if isolated_multi_instance {
@@ -6195,9 +6251,28 @@ pub(crate) async fn next_upstream_chunk<T, S>(
 where
     S: futures_util::Stream<Item = std::result::Result<T, reqwest::Error>> + Unpin,
 {
+    next_upstream_chunk_cancellable(chunks, idle, None).await
+}
+
+/// 上游在完成事件前断流时写给客户端的错误文案。带上英文原句：不少客户端按
+/// 「stream ended before …」识别可重试的传输错误（#3563），纯中文会被当成未知错误不重试。
+pub(crate) const STREAM_CUT_MESSAGE: &str =
+    "上游在完成事件前结束了响应流（stream ended before completion event）";
+
+pub(crate) async fn next_upstream_chunk_cancellable<T, S>(
+    chunks: &mut S,
+    idle: std::time::Duration,
+    live_request_id: Option<&str>,
+) -> Option<Result<T, String>>
+where
+    S: futures_util::Stream<Item = std::result::Result<T, reqwest::Error>> + Unpin,
+{
     tokio::select! {
         chunk = chunks.next() => {
             chunk.map(|result| result.map_err(|error| error.without_url().to_string()))
+        }
+        _ = crate::request_log::wait_cancelled(live_request_id) => {
+            Some(Err("请求已在请求日志中手动取消".to_string()))
         }
         _ = tokio::time::sleep(idle) => {
             Some(Err(format!(
@@ -6224,6 +6299,35 @@ pub(crate) async fn forward_protocol_proxy_stream<S: SseSink>(
 )> {
     forward_protocol_proxy_stream_for_client(
         stream, prefix, response, wire_api, request, thread_id, false,
+    )
+    .await
+}
+
+pub(crate) async fn forward_protocol_proxy_stream_with_live_request<S: SseSink>(
+    stream: &mut S,
+    prefix: &[u8],
+    response: reqwest::Response,
+    wire_api: crate::protocol_proxy::UpstreamWireApi,
+    request: Option<&Value>,
+    thread_id: Option<&str>,
+    live_request_id: Option<&str>,
+) -> anyhow::Result<(
+    Option<String>,
+    Option<crate::request_log::RequestUsage>,
+    Option<String>,
+    Option<u64>,
+)> {
+    let mut ignored = None;
+    forward_protocol_proxy_stream_for_client_with_live_request(
+        stream,
+        prefix,
+        response,
+        wire_api,
+        request,
+        thread_id,
+        false,
+        live_request_id,
+        &mut ignored,
     )
     .await
 }
@@ -6294,7 +6398,10 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         }
         // 协议完成后立即释放请求日志和网关名额，不依赖上游关闭 HTTP 流。
         while !transformer.has_completed() {
-            let Some(chunk) = next_upstream_chunk(&mut chunks, UPSTREAM_STREAM_IDLE).await else {
+            let Some(chunk) =
+                next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id)
+                    .await
+            else {
                 break;
             };
             match chunk {
@@ -6336,7 +6443,10 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         let mut converter = request
             .map(crate::anthropic_bridge::AnthropicSseToResponsesConverter::with_request)
             .unwrap_or_default();
-        while let Some(next) = next_upstream_chunk(&mut chunks, UPSTREAM_STREAM_IDLE).await {
+        while let Some(next) =
+            next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id)
+                .await
+        {
             match next {
                 Ok(bytes) => {
                     observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
@@ -6375,7 +6485,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         // 已发出的文本和工具增量不能自动重放。
         if !converter.has_terminal_event() {
             let failed = converter.fail(
-                "上游在完成事件前结束了响应流".to_string(),
+                STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
             stream.send(&failed).await?;
@@ -6431,7 +6541,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         }
         if !converter.has_terminal_event() {
             let failed = converter.fail(
-                "上游在完成事件前结束了响应流".to_string(),
+                STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
             stream.send(&failed).await?;
@@ -6448,7 +6558,9 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
     let mut converter = request
         .map(crate::protocol_proxy::ChatSseToResponsesConverter::with_request)
         .unwrap_or_default();
-    while let Some(next) = next_upstream_chunk(&mut chunks, UPSTREAM_STREAM_IDLE).await {
+    while let Some(next) =
+        next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id).await
+    {
         match next {
             Ok(bytes) => {
                 observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
@@ -6484,7 +6596,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
     // EOF 不是 Chat 协议的完成事件；已发出的文本和工具增量不能自动重放。
     if !converter.has_terminal_event() {
         let failed = converter.fail(
-            "上游在完成事件前结束了响应流".to_string(),
+            STREAM_CUT_MESSAGE.to_string(),
             Some("stream_incomplete".to_string()),
         );
         stream.send(&failed).await?;
@@ -7211,6 +7323,7 @@ async fn launch_packaged_multi_instance(
     app_dir: &Path,
     debug_port: u16,
     extra_args: &[String],
+    extra_env: &[(&str, String)],
     state_dir: Option<&Path>,
     codex_home: Option<&Path>,
     sqlite_home: Option<&Path>,
@@ -7239,7 +7352,7 @@ async fn launch_packaged_multi_instance(
     // 端口选择在写脚本之前定：脚本里的端口就是实例身份的一部分，必须能让调用方
     // 知道（否则注入会打到旧端口）。
     let known_ports = [debug_port, crate::ports::find_available_loopback_port()];
-    let wrapper = crate::packaged_launch::prepare_wrapper_script_with_port(
+    let wrapper = crate::packaged_launch::prepare_wrapper_script_with_port_and_env(
         state_dir,
         &executable,
         &resolved_codex_home,
@@ -7248,6 +7361,7 @@ async fn launch_packaged_multi_instance(
         debug_port,
         &known_ports,
         extra_args,
+        extra_env,
     )?;
     let actual_port = wrapper.debug_port;
     let wrapper_path = wrapper.path;
@@ -7277,10 +7391,11 @@ async fn launch_packaged_multi_instance(
         Err(error) => {
             // 包上下文不可用时退回按路径启动：打包版上它很可能仍会失败，
             // 但至少不比改动前更差，而且失败会由多开 worker 的就绪校验如实报出。
-            match crate::packaged_launch::fallback_direct_launch(
+            match crate::packaged_launch::fallback_direct_launch_with_env(
                 &executable,
                 &build_codex_arguments(actual_port, extra_args),
                 state_dir,
+                extra_env,
             ) {
                 Ok(pid) => {
                     let _ = crate::diagnostic_log::append_diagnostic_log(
@@ -7308,7 +7423,7 @@ async fn launch_packaged_multi_instance(
 }
 
 /// 包上下文兜底启动后等待调试端口就绪的上限。超过即报错，不再进入 90 秒注入预算。
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const PACKAGED_CONTEXT_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// AUMID 激活后的观察：直到调试端口就绪、确认激活进程秒退、或验证窗口耗尽（issue #2700）。
@@ -7348,7 +7463,7 @@ async fn verify_packaged_activation(
 }
 
 /// 宿主已经等过端口时，`wait_for_instance_ready` 至少再等这么久（判 CDP 页面是否就绪）。
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const PACKAGED_CONTEXT_READY_MIN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 与 Codex 主程序同名的进程 PID（仅诊断用：判断 Codex 是「没起来 / 起来又退了」
@@ -7632,6 +7747,53 @@ async fn stop_main_instances_blocking_debug_launch(
     .map_err(|error| anyhow::anyhow!("结束已运行的 Codex 主进程时后台任务失败：{error}"))?
 }
 
+/// 包上下文兜底启动后等待调试端口 CDP 就绪的预算（纯函数，全平台可单测）。
+///
+/// 宿主已确认端口可连接（`PORT_READY=1`）时不能把激活耗时从预算里扣掉：宿主等的
+/// 只是 TCP 可连接，CDP `/json` 返回 Codex 页面目标可能滞后数十秒（Electron 冷启动
+/// 时渲染进程要等 `app://-/` 主页面），两者是不同的就绪判据。此时给满额预算，避免
+/// 宿主等待耗时较长把 CDP 等待窗口压缩，把「已经带端口起来了、只差 CDP 就绪」的实例
+/// 误判成启动失败（issue #3559）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn packaged_context_ready_timeout(
+    activation_elapsed: std::time::Duration,
+    port_ready_in_host: Option<bool>,
+) -> std::time::Duration {
+    let floor = PACKAGED_CONTEXT_READY_MIN_WAIT.max(std::time::Duration::from_secs(15));
+    if port_ready_in_host == Some(true) {
+        return PACKAGED_CONTEXT_READY_TIMEOUT.max(floor);
+    }
+    PACKAGED_CONTEXT_READY_TIMEOUT
+        .saturating_sub(activation_elapsed)
+        .max(floor)
+}
+
+/// 超时后做一次轻量脱敏 `/json` 探查摘要（只记 target type 与不含 query/fragment 的 URL 前缀），
+/// 便于排查 `PORT_READY=1` 但 CDP 页面仍未就绪的环境差异（issue #3559）。
+#[cfg(windows)]
+async fn packaged_context_timeout_cdp_summary(debug_port: u16) -> serde_json::Value {
+    match crate::cdp::list_targets(debug_port).await {
+        Ok(targets) => {
+            let items: Vec<serde_json::Value> = targets
+                .into_iter()
+                .take(8)
+                .map(|target| {
+                    let sanitized_url = reqwest::Url::parse(target.url.trim())
+                        .map(|url| format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path()))
+                        .unwrap_or_else(|_| target.url.split('?').next().unwrap_or("").to_string());
+                    serde_json::json!({
+                        "type": target.target_type,
+                        "url": sanitized_url,
+                        "has_ws": target.web_socket_debugger_url.as_deref().is_some_and(|u| !u.is_empty()),
+                    })
+                })
+                .collect();
+            serde_json::json!({ "ok": true, "targets": items })
+        }
+        Err(error) => serde_json::json!({ "ok": false, "error": format!("{error:#}") }),
+    }
+}
+
 /// 主实例的包上下文兜底启动（issue #2700）：AUMID 激活后进程秒退时，改用
 /// `Invoke-CommandInDesktopPackage` wrapper 带同一份参数拉起 exe，并等待调试端口就绪。
 ///
@@ -7647,13 +7809,16 @@ async fn launch_packaged_main_in_package_context(
     app_user_model_id: &str,
     debug_port: u16,
     extra_args: &[String],
-) -> anyhow::Result<()> {
+    extra_env: &[(&str, String)],
+    direct_for_env: bool,
+) -> anyhow::Result<Option<u32>> {
     let executable = crate::app_paths::build_codex_executable(app_dir);
     let arguments = build_codex_arguments(debug_port, extra_args);
-    let wrapper_path = crate::packaged_launch::prepare_main_instance_wrapper(
+    let wrapper_path = crate::packaged_launch::prepare_main_instance_wrapper_with_env(
         &crate::paths::default_app_state_dir(),
         &executable,
         &arguments,
+        extra_env,
     )?;
     // 只记变量名，不记值。
     let scrubbed_env =
@@ -7694,18 +7859,40 @@ async fn launch_packaged_main_in_package_context(
                 }),
             );
             // 带上完整错误链：issue #2747 只看到外层一句话，根因被吞掉了。
+            if direct_for_env {
+                anyhow::bail!(
+                    "通过包上下文启动 Codex（以注入虚拟账号/启动环境变量）失败：{error:#}"
+                );
+            }
             anyhow::bail!("Codex 通过 AUMID 激活后立即退出，改用包上下文启动也失败：{error:#}");
         }
     };
-    // 宿主已经等过端口时只补一段短等待，总时长与原先的 30 秒上限保持一致。
-    let ready_timeout = PACKAGED_CONTEXT_READY_TIMEOUT
-        .saturating_sub(std::time::Duration::from_millis(activation.elapsed_ms))
-        .max(PACKAGED_CONTEXT_READY_MIN_WAIT);
+    let ready_timeout = packaged_context_ready_timeout(
+        std::time::Duration::from_millis(activation.elapsed_ms),
+        activation.port_ready_in_host,
+    );
     let ready = tokio::task::spawn_blocking(move || {
         crate::packaged_launch::wait_for_instance_ready(debug_port, ready_timeout)
     })
     .await
     .unwrap_or(false);
+    let cdp_probe_after_timeout = if ready {
+        None
+    } else {
+        Some(packaged_context_timeout_cdp_summary(debug_port).await)
+    };
+    let discovered_pid = if ready {
+        tokio::task::spawn_blocking(move || {
+            crate::windows_integration::loopback_listener_process_ids(debug_port)
+                .ok()
+                .and_then(|pids| pids.into_iter().next())
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     let codex_pids_after = codex_process_ids_for_diagnostics(&executable);
     // 宿主观察期间新出现过的进程（不在回退前的快照里）。
     let codex_pids_new_in_host = activation.seen_process_ids.as_ref().map(|seen| {
@@ -7723,6 +7910,8 @@ async fn launch_packaged_main_in_package_context(
             "wrapper_path": wrapper_path,
             "debug_port": debug_port,
             "ready": ready,
+            "discovered_pid": discovered_pid,
+            "direct_for_env": direct_for_env,
             "cmd_pid": (activation.process_id != crate::packaged_launch::UNKNOWN_PROCESS_ID)
                 .then_some(activation.process_id),
             "port_ready_in_host": activation.port_ready_in_host,
@@ -7738,13 +7927,20 @@ async fn launch_packaged_main_in_package_context(
             "codex_pids_seen_in_host": activation.seen_process_ids,
             "codex_pids_new_in_host": codex_pids_new_in_host,
             "wrapper_trace": wrapper_trace,
+            "ready_timeout_secs": ready_timeout.as_secs(),
+            "cdp_probe_after_timeout": cdp_probe_after_timeout,
         }),
     );
     if !ready {
+        let prefix = if direct_for_env {
+            "通过包上下文启动 Codex 后"
+        } else {
+            "Codex 通过 AUMID 激活后立即退出，改用包上下文启动后"
+        };
         anyhow::bail!(
-            "Codex 通过 AUMID 激活后立即退出，改用包上下文启动后 {} 秒内调试端口 {debug_port} 仍未就绪\
+            "{prefix} {} 秒内调试端口 {debug_port} 仍未就绪\
              （宿主内端口{}，{}，当前 Codex 进程 {} 个；详见 codex-plus.log 的 launcher.packaged_context_main_launch）",
-            PACKAGED_CONTEXT_READY_TIMEOUT.as_secs(),
+            ready_timeout.as_secs(),
             match activation.port_ready_in_host {
                 Some(true) => "曾可连接",
                 Some(false) => "始终不可连接",
@@ -7757,7 +7953,7 @@ async fn launch_packaged_main_in_package_context(
             codex_pids_after.len()
         );
     }
-    Ok(())
+    Ok(discovered_pid)
 }
 
 /// 从启动参数里取出实例自己的 `--user-data-dir`（多开由管理器注入）。
@@ -8595,6 +8791,27 @@ pub fn build_macos_open_command(
     ];
     command.extend(build_codex_arguments(debug_port, extra_args));
     command
+}
+
+/// 组装传给 macOS `open --env` 的环境变量参数（#3618）：
+/// 兼容服务与回环直连 `NO_PROXY` / `no_proxy` 都要走 `--env`，避免系统代理拦截 `localhost:8000`。
+pub(crate) fn macos_open_env_args(
+    launch_extra_env: &[(&str, String)],
+    no_proxy_env: &[(&str, String)],
+) -> Vec<String> {
+    let mut args = Vec::with_capacity((launch_extra_env.len() + no_proxy_env.len()) * 2);
+    for (key, value) in launch_extra_env {
+        args.push("--env".to_string());
+        args.push(format!("{key}={value}"));
+    }
+    for (key, value) in no_proxy_env {
+        if launch_extra_env.iter().any(|(existing, _)| existing == key) {
+            continue;
+        }
+        args.push("--env".to_string());
+        args.push(format!("{key}={value}"));
+    }
+    args
 }
 
 pub fn build_macos_cleanup_command(
@@ -9573,6 +9790,33 @@ mod tests {
             !binding.owns(Some("original")),
             "实例替换后不能重新绑定旧 ID"
         );
+    }
+
+    #[test]
+    fn packaged_context_ready_timeout_gives_full_budget_when_host_confirmed_port() {
+        // 宿主确认端口可连接（PORT_READY=1）时不扣激活耗时：CDP 就绪与 TCP 可连接
+        // 是不同判据，等待窗口被压到 15 秒会把带端口启动的实例误判失败（issue #3559）。
+        let timeout = packaged_context_ready_timeout(
+            PACKAGED_CONTEXT_READY_TIMEOUT - std::time::Duration::from_secs(1),
+            Some(true),
+        );
+        assert_eq!(timeout, PACKAGED_CONTEXT_READY_TIMEOUT);
+
+        let long_host_wait = packaged_context_ready_timeout(
+            PACKAGED_CONTEXT_READY_TIMEOUT + std::time::Duration::from_secs(30),
+            Some(true),
+        );
+        assert_eq!(long_host_wait, PACKAGED_CONTEXT_READY_TIMEOUT);
+    }
+
+    #[test]
+    fn packaged_context_ready_timeout_still_subtracts_without_host_confirmation() {
+        let timeout =
+            packaged_context_ready_timeout(std::time::Duration::from_secs(20), Some(false));
+        assert_eq!(timeout, std::time::Duration::from_secs(15));
+
+        let unknown = packaged_context_ready_timeout(std::time::Duration::from_secs(20), None);
+        assert_eq!(unknown, std::time::Duration::from_secs(15));
     }
 
     #[test]
@@ -11414,7 +11658,8 @@ mod proxy_stream_tests {
         .await;
         assert_eq!(failure, None);
         let usage = usage.expect("流式 Anthropic 上游应返回用量");
-        assert_eq!(usage.input_tokens, 7);
+        // #3380：Anthropic 形状的总输入含缓存读取（7 + 50）。
+        assert_eq!(usage.input_tokens, 57);
         assert_eq!(usage.output_tokens, 5);
         assert_eq!(usage.cached_tokens, 50);
         assert!(usage.cached_tokens_known);
@@ -11895,6 +12140,30 @@ mod injection_budget_tests {
             "{} 次尝试只应记少量日志，实际 {} 条",
             outcome.attempts,
             logged.len()
+        );
+    }
+
+    #[test]
+    fn macos_open_env_args_passes_no_proxy_and_compat_env_before_args() {
+        let extra = vec![(
+            "CODEX_API_BASE_URL",
+            "https://localhost:8000/backend-api".to_string(),
+        )];
+        let no_proxy = vec![
+            ("NO_PROXY", "localhost,127.0.0.1,::1".to_string()),
+            ("no_proxy", "localhost,127.0.0.1,::1".to_string()),
+        ];
+        let env_args = super::macos_open_env_args(&extra, &no_proxy);
+        assert_eq!(
+            env_args,
+            vec![
+                "--env",
+                "CODEX_API_BASE_URL=https://localhost:8000/backend-api",
+                "--env",
+                "NO_PROXY=localhost,127.0.0.1,::1",
+                "--env",
+                "no_proxy=localhost,127.0.0.1,::1",
+            ]
         );
     }
 }

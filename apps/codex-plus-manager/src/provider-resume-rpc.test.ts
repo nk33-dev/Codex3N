@@ -664,18 +664,91 @@ describe("provider preparation", () => {
     const source = fragment("91-extension-runtime.js");
     const body = source.slice(source.indexOf("  const codexPlusAppServerModuleHints"),
       source.indexOf("  /** 把 append")).replaceAll("await import(url)", "await importModule(url)");
+    const menu = fragment("20-menu.js");
+    const modulesWithSource = new Function(`${menu.slice(menu.indexOf("  function codexRspackModulesWithSource("),
+      menu.indexOf("  // RPC stub"))}\nreturn codexRspackModulesWithSource;`)();
     const atom = {};
     const manager = { forHost: (hostId: string) => ({ hostId }) };
+    // getter 函数导出（26.1201 的 V(scope, hostId)）不能交给 scope.get，否则会被当成派生计算执行。
+    const getter = () => assert.fail("function exports must not be passed to scope.get");
+    const runtime = { m: { fixture: function () {
+      throw new Error("AppServerManager RPC is unavailable for hostId: .forHost(");
+    } }, c: { fixture: { exports: { getter, atom } } } };
     const discover = new Function("codexPlusFindAppScope", "document", "importModule",
       "loadOptionalCodexAppModule", "codexAppAssetCandidateUrls", "sendCodexPlusDiagnostic",
+      "codexRspackRuntime", "codexRspackModulesWithSource",
       `let codexPlusManagerAtom = null; ${body}\nreturn codexPlusAppServerClient;`)(
-      () => ({ get: (candidate: unknown) => candidate === atom ? manager : null }),
-      { scripts: [{ src: "https://fixture/assets/123.abc123.js" }] },
-      async () => ({ __webpack_require__: { m: { fixture: function () {
-        throw new Error("AppServerManager RPC is unavailable for hostId: .forHost(");
-      } }, c: { fixture: { exports: { atom } } } } }),
+      () => ({ get: (candidate: unknown) => {
+        if (typeof candidate === "function") candidate();
+        return candidate === atom ? manager : null;
+      } }),
+      { scripts: [] },
+      async () => assert.fail("rspack chunks must resolve before scanning ESM assets"),
       () => { assert.fail("numeric chunks must resolve before the legacy fallback"); },
-      () => [], () => {});
+      () => [], () => {}, async () => runtime, modulesWithSource);
     assert.deepEqual(await discover("local"), { hostId: "local" });
+  });
+
+  it("finds Maitai app scopes stored in useMemo hooks, deep ancestor chains, or root subtrees", () => {
+    const source = fragment("91-extension-runtime.js");
+    const body = source.slice(source.indexOf("  function codexPlusFindAppScope"),
+      source.indexOf("  // issue #3044"));
+    const buildFinder = (document: unknown, window: unknown = {}) =>
+      new Function("document", "window", `${body}\nreturn codexPlusFindAppScope;`)(document, window);
+
+    // 1. Codex 26.1201+：useScope 改为 useMemo，memoizedState 为 [scope, deps] 数组。
+    const memoScope = { get: () => null, node: { store: {} }, scope: { __scopeBrand: "AppScope" } };
+    const memoNode = {
+      __reactFiber$261201: {
+        return: {
+          memoizedState: {
+            memoizedState: "unrelated",
+            next: { memoizedState: [memoScope, [memoScope.node, memoScope.scope]], next: null },
+          },
+          return: null,
+        },
+      },
+    };
+    const findMemo = buildFinder({ querySelectorAll: () => [memoNode], getElementById: () => null });
+    assert.equal(findMemo(), memoScope);
+
+    // 2. 旧版兼容：useRef 的 { current: scope } 依然能找到。
+    const refScope = { get: () => null, node: { store: {} } };
+    const refNode = {
+      __reactFiber$legacy: {
+        return: { memoizedState: { memoizedState: { current: refScope }, next: null }, return: null },
+      },
+    };
+    const findRef = buildFinder({ querySelectorAll: () => [refNode], getElementById: () => null });
+    assert.equal(findRef(), refScope);
+
+    // 3. 祖先链超过 40 层也能找到。
+    const deepScope = { get: () => null, node: { store: {} } };
+    let deepFiber: any = { memoizedState: { memoizedState: [deepScope, []], next: null }, return: null };
+    for (let i = 0; i < 60; i += 1) deepFiber = { memoizedState: null, return: deepFiber };
+    const findDeep = buildFinder({
+      querySelectorAll: () => [{ __reactFiber$deep: deepFiber }],
+      getElementById: () => null,
+    });
+    assert.equal(findDeep(), deepScope);
+
+    // 4. 仅在根节点的兄弟子树（如 AppServerManager 挂载节点）调用 useScope 时也能回退找到。
+    const siblingScope = { get: () => null, node: { store: {} } };
+    const rootFiber: any = {
+      memoizedState: null,
+      return: null,
+      child: {
+        memoizedState: null,
+        sibling: { memoizedState: { memoizedState: [siblingScope, []], next: null }, child: null, sibling: null },
+        child: null,
+      },
+    };
+    rootFiber.child.return = rootFiber;
+    const composerLeaf = { memoizedState: null, return: rootFiber.child };
+    const findSibling = buildFinder({
+      querySelectorAll: () => [{ __reactFiber$sib: composerLeaf }],
+      getElementById: () => null,
+    });
+    assert.equal(findSibling(), siblingScope);
   });
 });

@@ -794,6 +794,15 @@ describe("native thread goal discovery and execution", () => {
     assert.equal(f.state.nativeCalls.length, 0);
   });
 
+  it("finds the AppScope when useScope stores it in a useMemo hook tuple", async () => {
+    const f = fixture();
+    const scope = f.fiber.memoizedState.memoizedState.current;
+    f.fiber.memoizedState = { memoizedState: [scope, [scope.scope]], next: null };
+    assert.equal(await f.install(), true);
+    assert.equal((await f.api.probe({ threadId, hostId })).status, "owner");
+    assert.equal(f.state.nativeCalls.length, 0);
+  });
+
   it("does not patch accessor or read-only native methods", async () => {
     for (const accessor of [false, true]) {
       const f = fixture();
@@ -1067,6 +1076,27 @@ describe("native thread goal renderer integration", () => {
     await flush();
     f.context.installFromRenderer();
     assert.equal(calls, 2);
+  });
+
+  it("retires forwarding on Codex 26.1201+ (rspack), where one shared RPC manager serves every window", async () => {
+    for (const rspack of [true, false]) {
+      const f = rendererFixture();
+      let calls = 0, probes = 0;
+      f.api.install = () => { calls += 1; return Promise.resolve(true); };
+      f.context.codexRspackRuntime = async () => { probes += 1; return rspack ? { c: {}, m: {} } : null; };
+      f.context.installFromRenderer();
+      assert.equal(calls, 0, "判定新旧版本前不安装");
+      await flush();
+      for (let round = 0; round < 3; round++) {
+        f.rendererState.now += 3000;
+        f.context.installFromRenderer();
+        await flush();
+      }
+      assert.equal(probes, 1, "版本只判定一次");
+      assert.equal(calls, rspack ? 0 : 3);
+      assert.equal(f.rendererState.posts.length, 0);
+    }
+    assert.match(rendererSource, /没有 owner \/ follower 之分/);
   });
 
   it("keeps the owner mutation route outside the extension API whitelist", () => {

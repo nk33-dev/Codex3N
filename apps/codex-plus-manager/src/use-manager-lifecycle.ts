@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { WINDOW_VISIBILITY_EVENT } from "./window-visibility";
 import { createVisibleRefresh } from "./manager-lifecycle";
 
 const MANAGER_NAVIGATION_EVENT = "manager-navigation-requested";
-const MANAGER_VISIBILITY_EVENT = "manager-visibility-changed";
+
 
 type ManagerLifecycleOptions = {
   ready: boolean;
@@ -64,7 +65,7 @@ export function useManagerLifecycle(options: ManagerLifecycleOptions) {
     window.addEventListener("focus", onFocus);
     void (async () => {
       await Promise.all([
-        register(listen<boolean>(MANAGER_VISIBILITY_EVENT, ({ payload }) => {
+        register(listen<boolean>(WINDOW_VISIBILITY_EVENT, ({ payload }) => {
           if (disposed) return;
           visibilityRevision += 1;
           nativeVisible = payload;

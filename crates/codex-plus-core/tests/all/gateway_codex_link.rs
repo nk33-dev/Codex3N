@@ -424,6 +424,7 @@ fn existing_copies_turn_into_references_in_place() {
             input: 1.0,
             cached_input: 0.1,
             output: 2.0,
+            ..Default::default()
         }),
         None,
         "",
@@ -592,6 +593,7 @@ fn linked_connection_fields_are_read_only_in_the_pool() {
             input: 3.0,
             cached_input: 0.0,
             output: 9.0,
+            ..Default::default()
         }),
         None,
         "http://127.0.0.1:7890",

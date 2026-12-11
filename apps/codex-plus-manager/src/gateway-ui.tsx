@@ -95,6 +95,7 @@ const AGENT_BRANDS: Record<string, string> = {
   "qoder-cn": "qoder-color",
   "grok-app": "grok",
   zcode: "zai",
+  antigravity: "antigravity-color",
   workbuddy: "workbuddy-color",
   "workbuddy-ai": "workbuddy-color",
   codebuddy: "codebuddy-color",
@@ -119,11 +120,10 @@ export function agentIconIsColor(agent: string): boolean {
 }
 
 /**
- * 网关里 Agent 的图标。Codex 用 Codex 应用自己的彩色图标；Claude Code、Grok 只有黑色单色图，
- * 直接当 <img> 在深色主题里看不见，所以用遮罩按当前文字颜色绘制，跟随主题。
+ * 网关里 Agent 的图标。Codex、Claude Code、Grok 等单色图标用遮罩按当前文字颜色绘制，
+ * 深浅主题下都能看清且风格一致；带 -color 后缀的彩色品牌图原样渲染。
  */
 export function AgentIcon({ agent, className = "" }: { agent: string; className?: string }) {
-  if (agent === "codex") return <img alt="" className={className} src={AGENT_ICONS.codexApp} />;
   const url = AGENT_ICONS[agent];
   if (url && agentIconIsColor(agent)) return <img alt="" className={className} data-agent-icon={agent} src={url} />;
   // 通用 Agent 没有打包图标：用名字首字母。
@@ -288,6 +288,22 @@ export function MemberStatusLabel({ status }: { status: MemberStatus }) {
       <>
         <KeyCount count={Number(status.args[0])} />
         {tf("{0} 个冷却中", [status.args[1]])}
+      </>
+    );
+  }
+  if (status.text === "{0} 个 Key · {1} 个已停用") {
+    return (
+      <>
+        <KeyCount count={Number(status.args[0])} />
+        {tf("{0} 个已停用", [status.args[1]])}
+      </>
+    );
+  }
+  if (status.text === "{0} 个 Key · {1} 个已停用 · {2} 个冷却中") {
+    return (
+      <>
+        <KeyCount count={Number(status.args[0])} />
+        {tf("{0} 个已停用 · {1} 个冷却中", [status.args[1], status.args[2]])}
       </>
     );
   }

@@ -4,55 +4,73 @@
     {
       "id": "core",
       "title": "常规",
-      "description": "内置拓展总开关。"
+      "description": "内置拓展总开关。",
+      "titleEn": "General",
+      "descriptionEn": "Master switch for built-in extensions."
     },
     {
       "id": "plugins",
       "title": "模型与插件",
       "description": "插件市场、模型列表、原生 Fast 与 Codex 实验开关。",
-      "managerTab": "general"
+      "managerTab": "general",
+      "titleEn": "Models and plugins",
+      "descriptionEn": "Plugin marketplace, model list, native Fast and Codex experiment flags."
     },
     {
       "id": "input",
       "title": "输入与发送",
       "description": "输入框里的预测、粘贴、prompt 参数、语音听写，以及发送失败后的重试。",
-      "managerTab": "general"
+      "managerTab": "general",
+      "titleEn": "Input and sending",
+      "descriptionEn": "Composer predictions, paste, prompt arguments, dictation, and retries when sending fails."
     },
     {
       "id": "chat",
       "title": "会话",
       "description": "会话的删除、导出、回退、补载与同步。",
-      "managerTab": "general"
+      "managerTab": "general",
+      "titleEn": "Session",
+      "descriptionEn": "Deleting, exporting, rewinding, backfilling and syncing conversations."
     },
     {
       "id": "appearance",
       "title": "外观与阅读",
       "description": "界面语言、对话宽度、回答折叠、主题与多开标识。",
-      "managerTab": "general"
+      "managerTab": "general",
+      "titleEn": "Appearance and reading",
+      "descriptionEn": "Interface language, conversation width, answer folding, themes and instance badge."
     },
     {
       "id": "pet",
       "title": "桌宠与活动",
       "description": "调整 Codex 原生桌宠与活动进度条。可点按的 Agent 桌宠在「工具 → Agent 桌宠」里设置。",
-      "managerTab": "general"
+      "managerTab": "general",
+      "titleEn": "Pets and activity",
+      "descriptionEn": "Adjust Codex's native pets and activity bar. The clickable agent pet lives under Tools → Agent pet."
     },
     {
       "id": "stepwise",
       "title": "下一步建议",
       "description": "控制下一步建议与回答大纲。",
-      "managerTab": "stepwise"
+      "managerTab": "stepwise",
+      "titleEn": "Next-step suggestions",
+      "descriptionEn": "Configure next-step suggestions and the answer outline."
     },
     {
       "id": "standalone",
       "title": "独立模式",
       "description": "增强总开关关闭后仍会生效的补丁。",
       "managerTab": "general",
-      "standalone": true
+      "standalone": true,
+      "titleEn": "Standalone mode",
+      "descriptionEn": "Patches that still apply after the enhancement master switch is turned off."
     },
     {
       "id": "ext-permissions",
       "title": "拓展权限",
-      "description": "允许拓展读取的本机数据。默认都关闭，按需打开。"
+      "description": "允许拓展读取的本机数据。默认都关闭，按需打开。",
+      "titleEn": "Extension permissions",
+      "descriptionEn": "Local data extensions may read. All off by default; turn on only what you need."
     }
   ],
   "items": [
@@ -90,7 +108,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Enable built-in extensions",
+      "descriptionEn": "Turning this off pauses all built-in extensions (except standalone patches) and keeps service settings."
     },
     {
       "key": "codexAppNativeBrowserRequireIdentification",
@@ -106,7 +126,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Native Edge / Chrome request identification compatibility (experimental)",
+      "descriptionEn": "This compatibility patch supports Edge / Chrome on Windows and applies the next time you start Codex. Extensions may retain their request identification settings."
     },
     {
       "key": "codexAppPluginMarketplaceUnlock",
@@ -118,7 +140,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Plugin marketplace unlock",
+      "descriptionEn": "Expands plugin marketplace requests in API Key mode to show the full plugin list. Usually unnecessary in official/mixed mode."
     },
     {
       "key": "codexAppModelWhitelistUnlock",
@@ -130,7 +154,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Model whitelist unlock",
+      "descriptionEn": "Pull models from environment variables and config.toml's /v1/models and add them to the model list."
     },
     {
       "key": "codexAppNativeFastUnlock",
@@ -143,7 +169,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Force unlock native Fast",
+      "descriptionEn": "Restore the native Fast switch in API key mode; restart Codex to apply. Actual support and billing depend on the provider."
     },
     {
       "key": "codexAppNativePredictions",
@@ -156,7 +184,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Native composer predictions (experimental)",
+      "descriptionEn": "Experimental, off by default. Shows a gray next-message prediction in the native Codex composer; press Tab to accept it as an editable draft. It is never sent automatically. Only applies to local conversations using an API key or custom provider; every finished turn makes one extra request to the current provider and consumes its quota. ChatGPT sign-in and remote, SSH or cloud conversations are unchanged. Restart Codex to apply."
     },
     {
       "key": "codexAppThirdPartyReasoningCollapse",
@@ -168,7 +198,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Collapse third-party model work after the answer",
+      "descriptionEn": "Marks third-party model replies as final answer or progress, so reasoning and command steps collapse after the answer like official models. Only applies to requests through the Codex++ local proxy or gateway; turn off if an upstream rejects the marker."
     },
     {
       "key": "codexAppOfflineAutoReview",
@@ -180,7 +212,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Restore \"Approve for me\" when remote flags are unavailable",
+      "descriptionEn": "When Codex cannot reach OpenAI's remote feature flags (common on restricted networks), \"Approve for me\" disappears from the permissions menu. When enabled, Codex++ restores just this option only if no remote flags were received at all; review requests go to your current provider. Nothing changes when remote flags load normally. Restart Codex after turning it off."
     },
     {
       "key": "codexAppStatsigOverrides",
@@ -193,7 +227,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Statsig UI enhancements",
+      "descriptionEn": "Force a few client-side remote switches: hide upgrade and quota upsells, relax network retry and streaming timeouts, and turn on the Statsig switches for memories, the follow-up queue, thread timeline, side-chat attach and in-thread permission refresh. Each switch can be changed individually under Feature Lab → \"Statsig switches\" in Codex++ settings, which can also record other switches the page queries. Only local UI and timeout values change; cloud capabilities and quotas are unaffected. Restart Codex after turning this off."
     },
     {
       "key": "codexAppReportedUsageCompaction",
@@ -205,7 +241,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Use reported usage for compaction (experimental)",
+      "descriptionEn": "Only applies to Codex App and CLI requests already routed through the local proxy. Uses reported usage for compaction without changing usage or enabling the proxy. Switch changes take effect after the next response; older conversations may still compact from the original estimate before their first response."
     },
     {
       "key": "codexAppSessionDelete",
@@ -217,7 +255,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Session deletion",
+      "descriptionEn": "Show a delete button on hover in the session list, with undo support."
     },
     {
       "key": "codexAppSessionDeleteSkipConfirm",
@@ -229,7 +269,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Delete sessions without confirmation",
+      "descriptionEn": "When on, deleting a local session skips the confirmation dialog; you can still undo from the notice. Remote / SSH sessions cannot be undone and still ask for confirmation."
     },
     {
       "key": "codexAppSideChatSave",
@@ -241,7 +283,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Save side chats",
+      "descriptionEn": "Show Save on local side chat tabs. Once the reply finishes, save as a normal conversation including the parent history at the fork. Enable before creating a side chat."
     },
     {
       "key": "codexAppTurnRewind",
@@ -253,7 +297,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Turn rewind (experimental)",
+      "descriptionEn": "Undo recoverable operations from a reply and later turns, then truncate history only after the AI reports full completion. Local chats only; recovery records stay on this device. This is not a system snapshot."
     },
     {
       "key": "codexAppDisableWorkView",
@@ -266,7 +312,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Disable Work view in Pure API mode",
+      "descriptionEn": "Work view requires a ChatGPT account identity; with a Pure API key, sending a message fails with \"Work browser access requires an authenticated account\". When enabled, the detail mode is switched back to Codex before each launch. Restart Codex to apply."
     },
     {
       "key": "codexAppMarkdownExport",
@@ -278,7 +326,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Markdown export",
+      "descriptionEn": "Show an export button in the session list to export timestamped Markdown."
     },
     {
       "key": "codexAppPasteFix",
@@ -290,7 +340,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Paste fix",
+      "descriptionEn": "Keeps only plain text when pasting rich text (e.g. from Word) into the Codex composer, avoiding it being treated as an image/file attachment."
     },
     {
       "key": "codexAppPromptArgs",
@@ -301,7 +353,9 @@
       "description": "发送「/prompts:名字 参数」时按 Codex CLI 的规则替换 $1…$9、$ARGUMENTS 和 $名字（名字=值），缺参数时提示不发送；新加的 prompt 文件不用重启就能用。Codex 应用原生只把参数接在正文后面。",
       "surfaces": [
         "codex"
-      ]
+      ],
+      "titleEn": "Custom prompt arguments",
+      "descriptionEn": "When sending \"/prompts:name args\", replace $1…$9, $ARGUMENTS and $NAME (NAME=value) the way Codex CLI does, and refuse to send when an argument is missing; newly added prompt files work without a restart. The Codex app on its own only appends the arguments to the prompt."
     },
     {
       "key": "codexAppForceChineseLocale",
@@ -314,7 +368,9 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Force Chinese UI",
+      "descriptionEn": "Force the built-in zh-CN locale pack in the Codex app so the UI does not fall back to English when Statsig or the VPN is unreachable. Fully applies after restarting Codex."
     },
     {
       "key": "codexAppCapacityAutoRetry",
@@ -331,14 +387,20 @@
         {
           "id": "capacityAutoRetryIntervalSeconds",
           "label": "重试间隔（秒）",
-          "hint": "重试间隔（秒），0 表示立刻重试"
+          "hint": "重试间隔（秒），0 表示立刻重试",
+          "labelEn": "Retry interval (seconds)",
+          "hintEn": "Retry interval (seconds), 0 for immediate retry"
         },
         {
           "id": "capacityAutoRetryMaxAttempts",
           "label": "最大自动重试次数",
-          "hint": "最大自动重试次数"
+          "hint": "最大自动重试次数",
+          "labelEn": "Maximum auto retries",
+          "hintEn": "Maximum auto retries"
         }
-      ]
+      ],
+      "titleEn": "Auto-retry on capacity errors",
+      "descriptionEn": "Automatically clicks Retry when the selected model is at capacity. Codex only auto-retries four times on its own, spaced by a 10/30/120/300 second countdown, and then leaves a manual button; when enabled, Codex++ takes over immediately without waiting for that countdown."
     },
     {
       "key": "codexAppThreadIdBadge",
@@ -350,7 +412,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Session ID badge",
+      "descriptionEn": "Show a short ID and UUIDv7 creation time before session titles in the sidebar to help locate past sessions."
     },
     {
       "key": "codexAppConversationView",
@@ -367,9 +431,13 @@
         {
           "id": "conversationViewMaxWidth",
           "label": "对话最大宽度（像素）",
-          "hint": "对话最大宽度（像素）"
+          "hint": "对话最大宽度（像素）",
+          "labelEn": "Max conversation width (px)",
+          "hintEn": "Max conversation width (px)"
         }
-      ]
+      ],
+      "titleEn": "Centered conversation width",
+      "descriptionEn": "Constrain the main conversation and input box to a fixed max width, good for large-screen reading."
     },
     {
       "key": "codexAppThreadScrollRestore",
@@ -381,7 +449,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Preserve scroll position across threads",
+      "descriptionEn": "Restore the last scroll position when switching threads."
     },
     {
       "key": "codexAppHistoryTurnRecovery",
@@ -389,11 +459,13 @@
       "group": "chat",
       "control": "bool",
       "title": "历史轮次补载（实验）",
-      "description": "索引检查后补齐当前会话的历史消息和用时，默认关闭。",
+      "description": "索引检查后补齐当前会话的历史消息和用时，默认关闭。Codex 26.1201 起由原生分页加载，此项不再生效。",
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Historical turn recovery (experimental)",
+      "descriptionEn": "Recover historical messages and timing in the current conversation after an index check. Off by default."
     },
     {
       "key": "sessionIndexRepairEnabled",
@@ -405,7 +477,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Repair session index before launch",
+      "descriptionEn": "Scans the session database before launch and backfills missing message projections; append-only and never rewrites thread ownership. Re-checks the index every 30 minutes while running. Applies after saving settings."
     },
     {
       "key": "providerSyncEnabled",
@@ -417,7 +491,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Sync thread ownership when switching providers",
+      "descriptionEn": "Rewrites the provider ownership of historical threads to the current provider before launch, so threads from other providers appear in the current list. Ownership only; no threads are deleted. Applies after saving settings."
     },
     {
       "key": "threadModelFollowSwitchEnabled",
@@ -429,7 +505,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Existing sessions follow the new default model",
+      "descriptionEn": "After switching provider or default model, sessions still on the previous default move to the new default before the next launch. Sessions with a manually chosen model are untouched. Takes effect after saving settings."
     },
     {
       "key": "keepProjectsWithoutAccount",
@@ -441,7 +519,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Keep local projects without the official login",
+      "descriptionEn": "After signing in to ChatGPT and then switching to an API key, the local service or an aggregate provider, Codex clears the project list on every launch. When on, Codex++ carries the most recent account's projects into the current mode before launch and hands them back when you return to the official login; a backup is written first. Takes effect after restarting Codex."
     },
     {
       "key": "codexAppActivityOverlayRight",
@@ -453,7 +533,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Activity bar on the right",
+      "descriptionEn": "Move Codex's native activity bar, status waveform and activity popover to the right, and mirror the waveform direction."
     },
     {
       "key": "codexAppPetRealMouseLook",
@@ -469,7 +551,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Real-mouse pet look",
+      "descriptionEn": "V2 pets only; pet files are never modified. Maps the V2 Computer Use cursor-look animation to the real mouse cursor. V1 pets safely remain unchanged, while dragging, native hover, and active Computer Use take priority."
     },
     {
       "key": "codexAppStepwiseEnabled",
@@ -481,7 +565,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Next-step suggestions",
+      "descriptionEn": "Generate next-step suggestions from the current answer."
     },
     {
       "key": "codexAppAnswerOutlineEnabled",
@@ -493,7 +579,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Answer outline",
+      "descriptionEn": "Organize the structure of the current answer."
     },
     {
       "key": "codexAppStepwiseDirectSend",
@@ -505,7 +593,9 @@
       "surfaces": [
         "manager",
         "codex"
-      ]
+      ],
+      "titleEn": "Send suggestions directly",
+      "descriptionEn": "Send a suggestion directly to the current conversation when clicked."
     },
     {
       "key": "codexAppStandaloneQuotaUnlock",
@@ -521,18 +611,23 @@
         "manager",
         "codex"
       ],
-      "restart": true
+      "restart": true,
+      "titleEn": "Official quota unlock",
+      "descriptionEn": "Keeps sending after the official subscription quota runs out, regardless of provider mode; requests from plain official login may still be rejected by OpenAI. Only changes the client send state, not real usage or billing. Takes effect after restarting Codex.",
+      "descriptionWhenEnhancementsOnEn": "This capability is already active while enhancements are on; the switch only applies after enhancements are turned off."
     },
     {
       "key": "usageHistoryEnabled",
       "group": "ext-permissions",
       "control": "bool",
       "title": "本机用量历史",
-      "description": "允许拓展按需读取本机用量元数据。关闭后停止索引更新，不会删除原会话或已保存的归档。",
+      "description": "允许拓展读取本机用量与工具记录，并按需预览最近 24 小时的工具输入、输出和图片。原文不脱敏，可能含敏感信息；请仅启用信任的拓展。关闭后停止索引更新，不删除原会话或已保存的索引、归档。",
       "masterGated": false,
       "surfaces": [
         "codex"
-      ]
+      ],
+      "titleEn": "Local usage history",
+      "descriptionEn": "Allow extensions to read local usage and tool records, including on-demand previews of tool inputs, outputs, and images from the last 24 hours. Content is not redacted and may be sensitive. Enable only trusted extensions. Turning this off stops indexing without deleting original sessions, saved indexes, or archives."
     }
   ],
   "builtins": [
@@ -540,69 +635,91 @@
       "id": "feature-lab",
       "title": "Feature Lab",
       "description": "在 Codex 设置页列出原生实验开关（阶段 / 默认值 / 说明），可直接启停",
-      "group": "plugins"
+      "group": "plugins",
+      "titleEn": "Feature Lab",
+      "descriptionEn": "Lists native experimental features in Codex settings, with stage, default value and description, and lets you toggle them"
     },
     {
       "id": "hooks-editor",
       "title": "Hooks 编辑器",
       "description": "在 Codex 设置页按模板新建、编辑、启停 hooks.json 里的 hook，并能喂示例事件试运行",
-      "group": "plugins"
+      "group": "plugins",
+      "titleEn": "Hooks editor",
+      "descriptionEn": "Create hooks from templates, edit and toggle the hooks in hooks.json from Codex settings, and test-run them with a sample event"
     },
     {
       "id": "dictation",
       "title": "语音听写",
       "description": "输入框旁的麦克风按钮，录音转写成文字",
       "group": "input",
-      "setting": "dictation.enabled"
+      "setting": "dictation.enabled",
+      "titleEn": "Dictation",
+      "descriptionEn": "A microphone button next to the composer that transcribes speech"
     },
     {
       "id": "shell-command",
       "title": "! 命令",
       "description": "输入框里输入 !命令 回车，在当前会话目录直接运行（不经沙箱），输出显示在输入框上方并加入会话上下文",
-      "group": "chat"
+      "group": "chat",
+      "titleEn": "! commands",
+      "descriptionEn": "Type !command in the composer and press Enter to run it in the current chat folder (outside the sandbox); the output shows above the composer and is added to the chat context"
     },
     {
       "id": "context-tuning",
       "title": "上下文与压缩",
       "description": "在 Codex 设置页改压缩提示词、回合结束后压缩、工具输出上限，并能给第三方模型精简系统提示",
-      "group": "chat"
+      "group": "chat",
+      "titleEn": "Context & compaction",
+      "descriptionEn": "Edit the compaction prompt, post-turn compaction, tool output limit and trim the system prompt for third-party models from Codex settings"
     },
     {
       "id": "daily-ui",
       "title": "界面与日常操作",
       "description": "在 Codex++ 设置页选择新任务模式、新项目目录和可见侧栏项目，收藏消息以便回看",
-      "group": "chat"
+      "group": "chat",
+      "titleEn": "Interface and everyday actions",
+      "descriptionEn": "Choose the mode for new tasks, the folder for new projects and visible sidebar entries in Codex++ settings, and bookmark messages to revisit them."
     },
     {
       "id": "session-title-hook",
       "title": "会话标题中间件",
       "description": "首轮结束后按拓展的 session/title 中间件改会话标题",
-      "group": "chat"
+      "group": "chat",
+      "titleEn": "Session title middleware",
+      "descriptionEn": "Renames a session after its first turn using extensions' session/title middleware"
     },
     {
       "id": "model-picker-groups",
       "title": "模型分组",
       "description": "模型选择器里按供应商分组折叠",
-      "group": "plugins"
+      "group": "plugins",
+      "titleEn": "Model grouping",
+      "descriptionEn": "Groups models by provider in the model picker, with collapsible groups"
     },
     {
       "id": "dream-skin",
-      "title": "梦皮主题",
-      "description": "Codex 窗口的梦皮主题与壁纸",
+      "title": "皮肤主题",
+      "description": "Codex 窗口的皮肤与壁纸",
       "group": "appearance",
-      "setting": "codexAppDreamSkinEnabled"
+      "setting": "codexAppDreamSkinEnabled",
+      "titleEn": "Skin theme",
+      "descriptionEn": "Skins and wallpapers for the Codex window"
     },
     {
       "id": "instance-identity",
       "title": "多开身份提示",
       "description": "多开实例顶部显示实例名（用公开拓展接口写成）",
-      "group": "appearance"
+      "group": "appearance",
+      "titleEn": "Instance identity badge",
+      "descriptionEn": "Shows the instance name at the top of extra Codex instances (written with the public extension API)"
     },
     {
       "id": "weixin-desktop-sync",
       "title": "微信会话同步",
       "description": "微信里发起的会话及时出现在 Codex 桌面会话列表，并归到对应项目",
-      "group": "chat"
+      "group": "chat",
+      "titleEn": "WeChat session sync",
+      "descriptionEn": "Makes sessions started from WeChat show up in the Codex desktop session list under the right project"
     }
   ]
 }

@@ -31,6 +31,7 @@ it("更新请求未完成时，侧栏和本地设置照常加载并释放隐藏�
     refreshProviderSyncTargets: noOp,
     refreshPendingProviderImport: noOp,
     refreshPendingDreamSkinCommunity: noOp,
+    refreshPendingExtensionInstall: noOp,
     releaseMainWindowWhenHidden: () => { events.push("release"); },
   };
   // 仅去掉 TS 泛型，让实际启动 effect 在受控异步依赖中运行。

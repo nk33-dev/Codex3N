@@ -48,6 +48,8 @@ pub struct CheckReport {
     pub bytes: u64,
     pub has_readme: bool,
     pub has_license: bool,
+    pub has_preview: bool,
+    pub preview: String,
     /// 之前发布过的仓库（`owner/repo`）。
     pub published_repo: Option<String>,
     /// 默认仓库名。
@@ -278,11 +280,31 @@ pub fn check(
     };
     let has_readme = has(&["README.md", "README", "README.zh.md"]);
     let has_license = has(&["LICENSE", "LICENSE.md", "LICENSE.txt"]);
+    let preview = {
+        let direct = text("preview");
+        if !direct.is_empty() {
+            direct
+        } else {
+            manifest
+                .get("screenshots")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        }
+    };
+    let has_preview = !preview.is_empty();
     if !has_readme {
         warnings.push("没有 README，发布时会按清单生成一份".into());
     }
     if !has_license {
         warnings.push("没有 LICENSE，可以在发布时选择许可证".into());
+    }
+    if !has_preview {
+        warnings
+            .push("未设置预览图（preview / screenshots），带效果图在拓展市场更容易被发现".into());
     }
     let state = load_publish_state(config_dir);
     let published_repo = state
@@ -303,6 +325,8 @@ pub fn check(
         bytes,
         has_readme,
         has_license,
+        has_preview,
+        preview,
         suggested_repo_name: published_repo
             .as_deref()
             .and_then(|repo| repo.split('/').nth(1))
@@ -669,6 +693,21 @@ impl Publisher {
         if program == self.git {
             for (key, value) in &self.git_env {
                 command.env(key, value);
+            }
+            #[cfg(windows)]
+            {
+                // 空 HOME 会阻止 Git for Windows 回退到用户目录。
+                let empty_home = command
+                    .get_envs()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("HOME"))
+                    .and_then(|(_, value)| value)
+                    .map_or_else(
+                        || std::env::var_os("HOME").is_some_and(|home| home.is_empty()),
+                        std::ffi::OsStr::is_empty,
+                    );
+                if empty_home {
+                    command.env_remove("HOME");
+                }
             }
         }
         #[cfg(windows)]
@@ -1142,6 +1181,42 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn publisher_git_uses_user_profile_only_when_home_is_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("profile");
+        let explicit_home = temp.path().join("explicit-home");
+        for (home, name) in [
+            (&profile, "Profile Name"),
+            (&explicit_home, "Explicit Name"),
+        ] {
+            std::fs::create_dir(home).unwrap();
+            std::fs::write(
+                home.join(".gitconfig"),
+                format!("[user]\n\tname = {name}\n"),
+            )
+            .unwrap();
+        }
+        let mut publisher = Publisher {
+            gh: temp.path().join("unused-gh.exe"),
+            git: locate_tool("git").expect("Git for Windows"),
+            config_dir: temp.path().to_path_buf(),
+            remote_template: String::new(),
+            git_env: vec![
+                ("USERPROFILE".into(), profile.to_str().unwrap().into()),
+                ("HOMEDRIVE".into(), String::new()),
+                ("HOMEPATH".into(), String::new()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                ("HOME".into(), String::new()),
+            ],
+        };
+        let args = ["config", "--global", "--get", "user.name"];
+        assert_eq!(publisher.git(&args, temp.path()).unwrap(), "Profile Name");
+        publisher.git_env.last_mut().unwrap().1 = explicit_home.to_str().unwrap().into();
+        assert_eq!(publisher.git(&args, temp.path()).unwrap(), "Explicit Name");
+    }
 
     /// #2995：Windows 上 `gh` 实际是 `gh.exe`，按 PATHEXT 扩展名候选能找到。
     #[test]

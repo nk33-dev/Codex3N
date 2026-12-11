@@ -15,6 +15,7 @@ export const emptyContextSelection = (): RelayContextSelection => ({
 export const defaultSettings: BackendSettings = {
   ...defaultWhaleBalanceSettings(),
   codexAppPath: "",
+  codexAppSkipCloudSession: false,
   codexAppAutoTakeover: false,
   codexAppAutoTakeoverWhenActive: "defer",
   claudeAppAutoTakeover: false,

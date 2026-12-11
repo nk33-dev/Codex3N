@@ -13,6 +13,14 @@ import type { MarketPlugin } from "./plugin-market-model";
 import { t, tf } from "./i18n";
 
 export type PluginConfigEntry = { id: string; tomlBody: string; enabled: boolean };
+export type NativeInstalledPlugin = {
+  id: string;
+  nativeMarketplace: string;
+  enabled: boolean;
+  displayName: string;
+  description: string;
+  version: string;
+};
 
 /** 配置里写的启停：`enabled = false` 或旧写法 `disabled = true` 算停用，其余算启用（Codex 的默认）。 */
 export function pluginConfigEnabled(body: string): boolean {
@@ -34,9 +42,9 @@ export function pluginConfigName(id: string): string {
 }
 
 /** 「已安装」的数量：配置里的条目，加上目录里装了却没有配置的（少见，比如配置被手动删了）。 */
-export function installedPluginCount(entries: PluginConfigEntry[], plugins: MarketPlugin[]): number {
+export function installedPluginCount(entries: PluginConfigEntry[], plugins: MarketPlugin[], nativeOnly: NativeInstalledPlugin[] = []): number {
   const names = new Set(entries.map((entry) => pluginConfigName(entry.id)));
-  return entries.length + plugins.filter((plugin) => plugin.installed && !names.has(plugin.name)).length;
+  return entries.length + nativeOnly.length + plugins.filter((plugin) => plugin.installed && !names.has(plugin.name)).length;
 }
 
 /** @openai-bundled 和 @openai-primary-runtime 是 Codex 自带的，单独折叠。 */
@@ -47,8 +55,10 @@ function isBundledEntry(id: string): boolean {
   return BUNDLED_MARKETS.includes(id.slice(at + 1));
 }
 
-export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, query = "", icon, onOpenDetails, onUpdate, updatingId }: {
+export function PluginConfigPanel({ entries, plugins, nativePlugins, nativeOnly, onSave, busy: outerBusy, query = "", icon, onOpenDetails, onUpdate, updatingId }: {
   entries: PluginConfigEntry[];
+  nativePlugins: ReadonlyMap<string, NativeInstalledPlugin>;
+  nativeOnly: NativeInstalledPlugin[];
   /** 目录里的插件：用来给配置行配上名字、图标和简介。 */
   plugins: MarketPlugin[];
   /** 写一段配置；body 为 null 表示删除。 */
@@ -78,6 +88,7 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
     }
   };
   const catalogOf = (entry: PluginConfigEntry) => {
+    if (nativePlugins.has(entry.id)) return null;
     const name = pluginConfigName(entry.id);
     return plugins.find((plugin) => plugin.installed && plugin.name === name) ?? null;
   };
@@ -88,11 +99,17 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
   const hit = (...values: Array<string | undefined>) => !needle || values.some((value) => value?.toLowerCase().includes(needle));
   const shown = entries.filter((entry) => {
     const plugin = catalogOf(entry);
-    return hit(entry.id, plugin?.displayName, plugin?.name, plugin?.shortDescription, plugin?.description);
+    const native = nativePlugins.get(entry.id);
+    return hit(entry.id, plugin?.displayName, plugin?.name, plugin?.shortDescription, plugin?.description, native?.displayName, native?.description, native?.version);
   });
   const shownUser = shown.filter((entry) => !isBundledEntry(entry.id));
   const shownBundled = shown.filter((entry) => isBundledEntry(entry.id));
+  const bundledExpanded = bundledOpen || (Boolean(needle) && shownBundled.length > 0);
   const shownOrphans = orphans.filter((plugin) => hit(plugin.displayName, plugin.name, plugin.shortDescription));
+  const shownNative = nativeOnly.filter((plugin) => hit(plugin.id, plugin.displayName, plugin.description, plugin.version));
+  const nativeDescription = (plugin: NativeInstalledPlugin) => [
+    plugin.nativeMarketplace, plugin.version, plugin.description,
+  ].filter(Boolean).join(" · ");
   const updateButton = (plugin: MarketPlugin, title: string) => plugin.updateAvailable && onUpdate ? (
     updatingId === plugin.id
       ? <span aria-label={t("安装中…")} className="plugin-market-row-action" role="status"><LoaderCircle aria-hidden="true" className="plugin-market-spinner" /></span>
@@ -101,7 +118,7 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
   const genericIcon = <span aria-hidden="true" className="plugin-market-icon"><PackageOpen /></span>;
   // 和目录列表同一种行：图标、名字、一句话简介；右边是开关和菜单（目录列表那里是 + / 对勾）。
   // 目录插件点开看详情；别处装的点开编辑配置。
-  const rowMain = (title: string, description: string, iconNode: ReactNode, onOpen: ((trigger: HTMLElement) => void) | null, badge?: ReactNode) => {
+  const rowMain = (title: string, description: string, iconNode: ReactNode, onOpen: ((trigger: HTMLElement) => void) | null, openLabel?: string, badge?: ReactNode) => {
     const body = (
       <>
         {iconNode}
@@ -112,29 +129,31 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
       </>
     );
     return onOpen ? (
-      <button aria-label={tf("查看插件 {0} 的详情", [title])} className="plugin-market-row-main" onClick={(event) => onOpen(event.currentTarget)} type="button">{body}</button>
+      <button aria-label={openLabel ?? tf("查看插件 {0} 的详情", [title])} className="plugin-market-row-main" onClick={(event) => onOpen(event.currentTarget)} type="button">{body}</button>
     ) : <span className="plugin-market-row-main">{body}</span>;
   };
   return (
     <section className="plugin-config-panel plugin-market-shelf">
       <p className="plugin-market-summary">{t("Codex config.toml 里的插件：从目录安装的，以及别处装的（如 Codex 自带的）。关掉开关等于停用，不删文件。")}</p>
-      {shownUser.length === 0 && shownOrphans.length === 0 && shownBundled.length === 0 ? (
+      {shownUser.length === 0 && shownOrphans.length === 0 && shownBundled.length === 0 && shownNative.length === 0 ? (
         <CxCard><CxEmpty title={needle ? t("没有匹配的插件。") : t("还没有安装插件。")} /></CxCard>
       ) : (
         <>
-          {(shownUser.length > 0 || shownOrphans.length > 0) && (
+          {(shownUser.length > 0 || shownOrphans.length > 0 || shownNative.length > 0) && (
             <ul className="plugin-market-rows">
               {shownUser.map((entry) => {
                 const plugin = catalogOf(entry);
                 const enabled = pluginConfigEnabled(entry.tomlBody);
-                const title = plugin ? plugin.displayName || plugin.name : pluginConfigName(entry.id);
-                const description = plugin ? plugin.shortDescription || plugin.description || entry.id : entry.id;
+                const native = nativePlugins.get(entry.id);
+                const title = native?.displayName || plugin?.displayName || plugin?.name || pluginConfigName(entry.id);
+                const description = native ? nativeDescription(native) : plugin?.shortDescription || plugin?.description || entry.id;
                 const open = plugin && onOpenDetails
                   ? (trigger: HTMLElement) => onOpenDetails(plugin, trigger)
                   : () => setEditor({ entry });
+                const openLabel = plugin && onOpenDetails ? tf("查看插件 {0} 的详情", [title]) : tf("编辑插件 {0} 的配置", [title]);
                 return (
                   <li className="plugin-market-row" data-disabled={!enabled || undefined} key={entry.id}>
-                    {rowMain(title, description, plugin && icon ? icon(plugin) : genericIcon, open)}
+                    {rowMain(title, description, plugin && icon ? icon(plugin) : genericIcon, open, openLabel)}
                     {plugin ? updateButton(plugin, title) : null}
                     <Switch
                       disabled={busy}
@@ -150,6 +169,11 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
                   </li>
                 );
               })}
+              {shownNative.map((plugin) => (
+                <li className="plugin-market-row" data-disabled={!plugin.enabled || undefined} key={plugin.id}>
+                  {rowMain(plugin.displayName, nativeDescription(plugin), genericIcon, null)}
+                </li>
+              ))}
               {shownOrphans.map((plugin) => {
                 const title = plugin.displayName || plugin.name;
                 return (
@@ -159,6 +183,7 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
                       plugin.shortDescription || plugin.description || plugin.name,
                       icon ? icon(plugin) : genericIcon,
                       onOpenDetails ? (trigger) => onOpenDetails(plugin, trigger) : null,
+                      tf("查看插件 {0} 的详情", [title]),
                       <CxBadge tone="warn" title={t("插件文件在，但 config.toml 里没有它的配置，Codex 不会加载；在目录里点开它重新安装即可。")}>{t("没有配置")}</CxBadge>,
                     )}
                     {updateButton(plugin, title)}
@@ -170,27 +195,30 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
           {shownBundled.length > 0 && (
             <div className="plugin-config-bundled">
               <button
+                aria-expanded={bundledExpanded}
                 className="plugin-config-bundled-toggle"
                 onClick={() => setBundledOpen((v) => !v)}
                 type="button"
               >
-                {bundledOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                {bundledExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                 {t("Codex 内置插件")}
                 <span className="plugin-market-shelf-count">{shownBundled.length}</span>
               </button>
-              {bundledOpen && (
+              {bundledExpanded && (
                 <ul className="plugin-market-rows">
                   {shownBundled.map((entry) => {
                     const plugin = catalogOf(entry);
                     const enabled = pluginConfigEnabled(entry.tomlBody);
-                    const title = plugin ? plugin.displayName || plugin.name : pluginConfigName(entry.id);
-                    const description = plugin ? plugin.shortDescription || plugin.description || entry.id : entry.id;
+                    const native = nativePlugins.get(entry.id);
+                    const title = native?.displayName || plugin?.displayName || plugin?.name || pluginConfigName(entry.id);
+                    const description = native ? nativeDescription(native) : plugin?.shortDescription || plugin?.description || entry.id;
                     const open = plugin && onOpenDetails
                       ? (trigger: HTMLElement) => onOpenDetails(plugin, trigger)
                       : () => setEditor({ entry });
+                    const openLabel = plugin && onOpenDetails ? tf("查看插件 {0} 的详情", [title]) : tf("编辑插件 {0} 的配置", [title]);
                     return (
                       <li className="plugin-market-row" data-disabled={!enabled || undefined} key={entry.id}>
-                        {rowMain(title, description, plugin && icon ? icon(plugin) : genericIcon, open)}
+                        {rowMain(title, description, plugin && icon ? icon(plugin) : genericIcon, open, openLabel)}
                         {plugin ? updateButton(plugin, title) : null}
                         <Switch
                           disabled={busy}
@@ -238,6 +266,7 @@ export function PluginConfigPanel({ entries, plugins, onSave, busy: outerBusy, q
               })}>{t("确认删除")}</Action>
             </>
           )}
+          closeDisabled={busy}
           modal="confirm"
           onClose={() => { if (!working) setDeleting(null); }}
           title={t("删除插件配置")}
@@ -263,6 +292,7 @@ function PluginConfigEditor({ entry, existing, busy, onClose, onSave }: {
   const duplicate = !entry && existing.includes(key);
   return (
     <ManagementDrawer
+      closeDisabled={busy}
       dismissOnBackdrop={false}
       footer={(
         <>

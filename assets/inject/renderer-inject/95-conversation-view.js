@@ -158,13 +158,17 @@
       if (!officialUsageWindowActive || !officialUsageWindowHidden) return;
       const changedContainers = new Set();
       for (const record of records) {
+        const target = record.target?.nodeType === Node.ELEMENT_NODE ? record.target : record.target?.parentElement;
+        // 跳过自身节点及会话正文流式输出区（官方用量提示位于侧栏/状态区，不在消息正文里），避免打字流期间反复全树遍历。
+        if (target?.closest?.("[data-codex-plus-ext], .thread-scroll-container")) continue;
         // React 可只更新已有文本或插入卡片内部节点，因此也检查变更目标的祖先。
-        let parent = record.target?.nodeType === Node.ELEMENT_NODE ? record.target : record.target?.parentElement;
+        let parent = target;
         for (; parent; parent = parent.parentElement) {
           if (parent.matches?.(`[role="status"], aside, [${officialUsageWindowMarker}]`)) changedContainers.add(parent);
         }
         for (const node of record.addedNodes || []) {
           if (node?.nodeType !== Node.ELEMENT_NODE) continue;
+          if (node.hasAttribute?.("data-codex-plus-ext")) continue;
           hideOfficialUsageWindowsWithin(node);
         }
       }

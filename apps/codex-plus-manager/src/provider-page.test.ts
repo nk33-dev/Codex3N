@@ -124,7 +124,7 @@ function loadPage(stubs: { postJson: (path: string, payload: any) => any; ask?: 
       modelEditor: codexPlusProviderModelEditor, windowLabel: codexPlusProviderWindowLabel,
       detail: renderCodexPlusProviderDetail, gwDetail: renderCodexPlusGatewayDetail, menuChanged: codexPlusProviderMenuChanged,
       startNew: codexPlusProviderStartNew, save: codexPlusProviderSave, click: codexPlusProviderHandleClick, input: codexPlusProviderHandleInput,
-      unifiedList: renderCodexPlusProviderUnifiedList, switchDirect: codexPlusProviderSwitchDirect, switchChatgpt: codexPlusProviderSwitchChatgptDirect, gwClick: codexPlusGatewayHandleClick, modeSwitch: renderCodexPlusProviderModeSwitch, modeInfo: renderCodexPlusProviderModeInfo,
+      unifiedList: renderCodexPlusProviderUnifiedList, rowAction: codexPlusProviderRowAction, switchDirect: codexPlusProviderSwitchDirect, switchChatgpt: codexPlusProviderSwitchChatgptDirect, gwClick: codexPlusGatewayHandleClick, modeSwitch: renderCodexPlusProviderModeSwitch, modeInfo: renderCodexPlusProviderModeInfo,
       login: renderCodexPlusLoginIdentity, loginChoose: codexPlusLoginIdentityChoose, gwSignature: codexPlusGatewaySignature };`,
   )(
     loadEditing(),
@@ -661,7 +661,7 @@ describe("供应商页的网关页签（44 分片）", () => {
         updatedAtMs: now - 1,
         windows: [{ windowMinutes: 10080, usedPercent: 20, resetsAtMs: now - 1 }],
       } }),
-      poolEntry("api", { keys: [{ id: "primary", masked: "sk-…4321" }] }),
+      poolEntry("api", { keys: [{ id: "primary", masked: "sk-…4321" }, { id: "backup", masked: "sk-…8765" }], keyCount: 2 }),
     ]);
     (result.gateway.bindings.codex as { poolExclude: string[] }).poolExclude = ["excluded"];
     const page = loadPage({ postJson: () => result });
@@ -675,7 +675,8 @@ describe("供应商页的网关页签（44 分片）", () => {
     assert.match(html, /codex-plus-provider-readings"><span class="codex-plus-provider-quota" data-tone="low"[^>]*>5h.*codex-plus-provider-quota-tail"><span class="codex-plus-provider-quota" data-tone="mid"[^>]*>7d.*codex-plus-provider-reset-chip[^>]*>重置券 2<\/span><\/span><\/div>/);
     assert.equal(html.match(/>5h/g)?.length, 1);
     assert.match(html, /data-tone="unknown"[^>]*>7d.*待刷新/);
-    assert.match(html, /<code>sk-…4321<\/code>/);
+    assert.doesNotMatch(html, /sk-…4321/);
+    assert.match(html, /codex-plus-provider-key-count" title="2 个 Key">.*2<\/span>/);
   });
 
   it("「Codex 登录身份」和管理器同一个选择：本地账号在官方登录下置灰，选了走 set_codex_login_identity", async () => {
@@ -692,6 +693,41 @@ describe("供应商页的网关页签（44 分片）", () => {
     const sent = page.calls.filter((call: { path: string; payload: any }) => call.payload?.command === "set_codex_login_identity").map((call: any) => call.payload.args);
     assert.deepEqual(sent, [{ kind: "local", accountRef: null }, { kind: "account", accountRef: "chatgpt-1" }]);
     assert.match(page.login(), /data-codex-gateway-action="edit-local-profile"/);
+  });
+
+  it("Key 冷却 / 熔断时，直连关联行与纯共享行的三点菜单都提供「重置 Key 状态」并走网关重置", async () => {
+    const linked = poolEntry("gw-linked", { name: "A", linkedCodexRelay: "a" });
+    const shared = poolEntry("gw-shared", { name: "Shared" });
+    const healthy = poolEntry("gw-ok", { name: "Healthy" });
+    const cleared = gatewayResult([linked, shared, healthy]);
+    const withIssues = {
+      ...cleared,
+      health: {
+        keys: [
+          { relayId: "gw-linked", keyId: "k1", state: "cooling", remainingMs: 120_000, lastFailure: "quota_exhausted" },
+        ],
+        providers: [
+          { relayId: "gw-shared", breakerOpen: true },
+        ],
+      },
+    };
+    const page = loadPage({
+      postJson: (_path, payload) => (payload?.command === "reset_gateway_key_health" ? cleared : listResult()),
+    });
+    page.applyList({ ...listResult(), gatewayMode: true });
+    page.gwApply(withIssues);
+    const html = page.unifiedList("aggregate").replaceAll("&quot;", '"');
+    assert.match(html, /data-row="relay:a"[^>]*\["reset-health","重置 Key 状态"\]/);
+    assert.match(html, /data-row="pool:gw-shared"[^>]*\["reset-health","重置 Key 状态"\]/);
+    assert.doesNotMatch(html, /data-row="pool:gw-ok"[^>]*reset-health/);
+
+    await page.rowAction("relay:a", "reset-health");
+    await page.rowAction("pool:gw-shared", "reset-health");
+    const sent = page.calls
+      .filter((call: { path: string; payload: any }) => call.path === "/providers/gateway" && call.payload?.command === "reset_gateway_key_health")
+      .map((call: any) => call.payload.args);
+    assert.deepEqual(sent, [{ relayId: "gw-linked" }, { relayId: "gw-shared" }]);
+    assert.doesNotMatch(page.unifiedList("aggregate"), /reset-health/);
   });
 
   it("网关路由不开放给拓展、Codex 页面用 /providers/gateway", () => {

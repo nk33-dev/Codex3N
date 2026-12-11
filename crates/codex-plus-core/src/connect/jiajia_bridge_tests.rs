@@ -292,6 +292,7 @@ impl Fixture {
         .with_focus(
             self.sessions.clone(),
             &self.dir.path().display().to_string(),
+            "",
             self.outbound.clone(),
         )
     }

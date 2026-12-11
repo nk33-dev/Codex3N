@@ -1451,6 +1451,100 @@ async fn responses_compaction_v2_falls_back_when_subscription_sharing_rejects_tr
     );
 }
 
+/// #3371：Kimi Code 官方 Responses 明确点名不支持 compaction_trigger。
+/// 既有降级匹配应认出这段正文，剥掉 trigger 后改发摘要压缩。
+const KIMI_COMPACTION_TRIGGER_REJECTION: &str = r#"{"error":{"code":"invalid_request_error","message":"invalid_request_error: invalid_request_error: input.8: item type \"compaction_trigger\" is not supported","type":"invalid_request_error"}}"#;
+
+async fn fallback_after_kimi_trigger_rejection(request_path: &str) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for index in 0..2 {
+            let (mut stream, _) = if index == 0 {
+                listener.accept().await.unwrap()
+            } else {
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("fallback request should arrive")
+                    .unwrap()
+            };
+            requests.push(
+                String::from_utf8_lossy(&read_async_http_request(&mut stream).await).to_string(),
+            );
+            if index == 0 {
+                write_remote_compaction_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    KIMI_COMPACTION_TRIGGER_REJECTION,
+                )
+                .await;
+            } else {
+                write_remote_compaction_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"KIMI_SUMMARY"}]}]}"#,
+                )
+                .await;
+            }
+        }
+        requests
+    });
+
+    let mut result = open_responses_proxy_request_with_settings_for_path(
+        &json!({
+            "model": "kimi-k3.1-pro",
+            "stream": true,
+            "input": [
+                { "type": "message", "role": "user", "content": "history" },
+                { "type": "compaction_trigger" }
+            ]
+        })
+        .to_string(),
+        remote_compaction_settings(&format!("http://{address}/v1"), RelayProtocol::Responses),
+        request_path,
+    )
+    .await
+    .unwrap();
+    let requests = server.await.unwrap();
+
+    assert_eq!(requests.len(), 2, "path={request_path}");
+    assert!(
+        requests[0].contains("compaction_trigger"),
+        "path={request_path}"
+    );
+    assert!(
+        !requests[1].contains("compaction_trigger"),
+        "path={request_path}"
+    );
+    assert!(
+        requests[1].contains("CONTEXT CHECKPOINT COMPACTION"),
+        "path={request_path}"
+    );
+    assert_eq!(result.status_code, 200, "path={request_path}");
+    assert!(result.compaction, "path={request_path}");
+    assert!(
+        String::from_utf8(result.read_body().await.unwrap())
+            .unwrap()
+            .contains("KIMI_SUMMARY"),
+        "path={request_path}"
+    );
+}
+
+#[tokio::test]
+async fn responses_compaction_v2_falls_back_when_kimi_rejects_trigger() {
+    fallback_after_kimi_trigger_rejection("/v1/responses").await;
+}
+
+/// #3371：部分客户端把带 compaction_trigger 的 v2 压缩打到旧版 /responses/compact。
+/// 这条路径以前当成旧版原生压缩直接把 400 交回，既有摘要降级不会触发。
+#[tokio::test]
+async fn responses_compaction_v2_falls_back_when_kimi_rejects_trigger_on_compact_path() {
+    fallback_after_kimi_trigger_rejection("/v1/responses/compact").await;
+}
+
 #[tokio::test]
 async fn responses_compaction_v2_empty_output_falls_back_to_summary() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -5305,6 +5399,11 @@ async fn aggregate_official_member_forwards_with_oauth_credentials() {
             default_relay_id: String::new(),
             sync_default_member_login: false,
             auto_review_relay_id: String::new(),
+            memory_relay_id: String::new(),
+            memory_extract_model: String::new(),
+            memory_consolidation_model: String::new(),
+            title_relay_id: String::new(),
+            title_model: String::new(),
         }],
         ..BackendSettings::default()
     };
@@ -5381,6 +5480,11 @@ fn official_aggregate_test_settings(official_id: &str, aggregate_id: &str) -> Ba
             default_relay_id: String::new(),
             sync_default_member_login: false,
             auto_review_relay_id: String::new(),
+            memory_relay_id: String::new(),
+            memory_extract_model: String::new(),
+            memory_consolidation_model: String::new(),
+            title_relay_id: String::new(),
+            title_model: String::new(),
         }],
         ..BackendSettings::default()
     }
@@ -5805,6 +5909,11 @@ async fn aggregate_official_member_refreshes_and_retries_after_401() {
             default_relay_id: String::new(),
             sync_default_member_login: false,
             auto_review_relay_id: String::new(),
+            memory_relay_id: String::new(),
+            memory_extract_model: String::new(),
+            memory_consolidation_model: String::new(),
+            title_relay_id: String::new(),
+            title_model: String::new(),
         }],
         ..BackendSettings::default()
     };
@@ -6382,6 +6491,100 @@ async fn aggregate_auto_review_member_drift_does_not_fall_back() {
     assert_eq!(body["model"], "gpt-9.9-unknown");
 }
 
+/// #3539：聚合指定记忆成员后，记忆提取与整合两阶段在模型聚合与轮转池两种模式下
+/// 均严格发给记忆成员对应的阶段模型，不走默认成员或轮转池。
+#[tokio::test]
+async fn aggregate_memory_member_routes_both_stages_in_both_modes() {
+    for model_aggregation in [true, false] {
+        for (stage_slug, expected_model) in [
+            (
+                codex_plus_core::aggregate_catalog::CODEX_MEMORY_EXTRACT_MODEL,
+                "deepseek-v4-flash",
+            ),
+            (
+                codex_plus_core::aggregate_catalog::CODEX_MEMORY_CONSOLIDATION_MODEL,
+                "deepseek-v4-pro",
+            ),
+        ] {
+            let default_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let default_addr = default_listener.local_addr().unwrap();
+            let memory_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let memory_addr = memory_listener.local_addr().unwrap();
+            let default_server = tokio::spawn(respond_once(
+                default_listener,
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n",
+            ));
+            let memory_server = tokio::spawn(capture_json_request_once(memory_listener));
+            let mut settings = aggregate_proxy_settings(
+                "memory-member",
+                format!("http://{default_addr}/v1"),
+                format!("http://{memory_addr}/v1"),
+            );
+            let aggregate = &mut settings.aggregate_relay_profiles[0];
+            aggregate.model_aggregation_enabled = model_aggregation;
+            aggregate.strategy = AggregateRelayStrategy::Failover;
+            aggregate.default_relay_id = settings.relay_profiles[0].id.clone();
+            aggregate.memory_relay_id = settings.relay_profiles[1].id.clone();
+            aggregate.memory_extract_model = "deepseek-v4-flash".to_string();
+            aggregate.memory_consolidation_model = "deepseek-v4-pro".to_string();
+
+            let request = format!(r#"{{"model":"{stage_slug}","input":"memory","stream":false}}"#);
+            let result = open_responses_proxy_request_with_settings(&request, settings)
+                .await
+                .unwrap();
+            assert_eq!(
+                result.status_code, 200,
+                "aggregation={model_aggregation} stage={stage_slug}"
+            );
+            let (_, body) = memory_server.await.unwrap();
+            assert_eq!(body["model"], expected_model);
+            default_server.abort();
+        }
+    }
+}
+
+/// #3539：记忆成员不可用（已移出或未就绪）时返回明确 400 错误，绝不静默转给默认成员。
+#[tokio::test]
+async fn aggregate_memory_member_unavailable_returns_400_without_fallback() {
+    let default_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let default_addr = default_listener.local_addr().unwrap();
+    let default_server = tokio::spawn(capture_json_request_once(default_listener));
+    let mut settings = aggregate_proxy_settings(
+        "memory-drift",
+        format!("http://{default_addr}/v1"),
+        format!("http://{default_addr}/v1"),
+    );
+    settings.aggregate_relay_profiles[0].model_aggregation_enabled = true;
+    settings.aggregate_relay_profiles[0].default_relay_id = settings.relay_profiles[0].id.clone();
+    settings.aggregate_relay_profiles[0].memory_relay_id = "removed-member".to_string();
+
+    let memory_req = format!(
+        r#"{{"model":"{}","input":"extract","stream":false}}"#,
+        codex_plus_core::aggregate_catalog::CODEX_MEMORY_EXTRACT_MODEL
+    );
+    let result = open_responses_proxy_request_with_settings(&memory_req, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(result.status_code, 400);
+    let err_text = String::from_utf8_lossy(result.buffered_body.as_deref().unwrap_or_default());
+    assert!(err_text.contains("记忆成员"), "{err_text}");
+
+    // 普通主对话请求不受记忆成员故障影响，照常走默认成员。
+    let normal = r#"{"model":"gpt-9.9-unknown","input":"hi","stream":false}"#;
+    let result = open_responses_proxy_request_with_settings(normal, settings)
+        .await
+        .unwrap();
+    assert_eq!(result.status_code, 200);
+    let (_, body) = default_server.await.unwrap();
+    assert_eq!(body["model"], "gpt-9.9-unknown");
+}
+
 #[tokio::test]
 async fn aggregate_live_settings_updates_preserve_selected_model_and_failover() {
     let _lock = settings_path_test_lock();
@@ -6792,6 +6995,11 @@ fn aggregate_proxy_settings(
             default_relay_id: String::new(),
             sync_default_member_login: false,
             auto_review_relay_id: String::new(),
+            memory_relay_id: String::new(),
+            memory_extract_model: String::new(),
+            memory_consolidation_model: String::new(),
+            title_relay_id: String::new(),
+            title_model: String::new(),
         }],
         ..BackendSettings::default()
     }
@@ -9953,4 +10161,616 @@ data: [DONE]
     assert!(sse.contains("\"code\":\"invalid_prompt\""));
     assert!(sse.contains("I can't help with that."));
     assert!(!sse.contains("event: response.completed"));
+}
+
+/// 真实 HTTP 端到端测试（#3408）：Claude Desktop Anthropic Messages 请求（带 MCP 缺 description、
+/// required: null、array 缺 items、tool_use.input: null、thinking + output_config.effort=max、图片）
+/// 经 `anthropic_to_responses` + `gateway::pipeline::open` 走真实 TCP Socket 发给本地 mock Copilot 服务器，
+/// 抓取线上实际 HTTP 请求头与 JSON 请求体验证清洗结果，并验证 200 响应完整返回。
+#[tokio::test]
+async fn copilot_claude_desktop_anthropic_request_e2e_over_real_http() {
+    use codex_plus_core::gateway::anthropic_inbound::anthropic_to_responses;
+    use codex_plus_core::gateway::pipeline::{self, GatewayRequest, GatewayUpstream};
+    use codex_plus_core::gateway::route;
+    use codex_plus_core::gateway::store::{AgentBinding, GatewayProvider, GatewaySettings};
+    use codex_plus_core::tools::ToolId;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = std::sync::Arc::new(tokio::sync::Mutex::new(None::<(String, Value)>));
+    let captured_server = captured.clone();
+
+    tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let (end, length) = loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                return;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buffer[..pos]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                break (pos + 4, length);
+            }
+        };
+        while buffer.len() < end + length {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                return;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+        let head = String::from_utf8_lossy(&buffer[..end]).to_string();
+        let body: Value = serde_json::from_slice(&buffer[end..end + length]).unwrap();
+        *captured_server.lock().await = Some((head, body));
+
+        let resp_body = json!({
+            "id": "chatcmpl_copilot_e2e",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "claude-sonnet-4.5",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "Copilot E2E OK" },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16 }
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+            resp_body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    });
+
+    // 1) 模拟真实 Claude Desktop 发给 /gw/claude-desktop-local/v1/messages 的 Anthropic 请求
+    let anthropic_req = json!({
+        "model": "claude-sonnet-4.5",
+        "max_tokens": 4096,
+        "stream": false,
+        "thinking": { "type": "adaptive" },
+        "output_config": { "effort": "max" },
+        "tools": [
+            { "type": "web_search_20250305", "name": "web_search" },
+            {
+                "name": "mcp_list_files",
+                "description": null,
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "paths": { "type": "array", "description": null }
+                    },
+                    "required": null
+                }
+            }
+        ],
+        "tool_choice": { "type": "tool", "name": "web_search" },
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "describe image" },
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } }
+                ]
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "thinking", "thinking": "prior thought", "signature": "sig" },
+                    { "type": "tool_use", "id": "toolu_1", "name": "mcp_list_files", "input": null }
+                ]
+            },
+            {
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "done" }
+                ]
+            }
+        ]
+    });
+    let responses_body = anthropic_to_responses(&anthropic_req).unwrap();
+
+    // 2) 配置一个新鲜的 Copilot 账号供应商，指向本地 mock 服务器
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 3_600_000;
+    let copilot_provider = GatewayProvider {
+        linked_codex_relay: None,
+        owner: String::new(),
+        enabled: true,
+        source: String::new(),
+        price: None,
+        model_prices: Default::default(),
+        model_windows: Default::default(),
+        context_window: None,
+        proxy: String::new(),
+        key_rpm: None,
+        key_concurrency: None,
+        upstream_new: Vec::new(),
+        upstream_gone: Vec::new(),
+        models_checked_at_ms: 0,
+        newapi_access: None,
+        subscription_policy: None,
+        upstream_meta: Default::default(),
+        upstream_reasoning: None,
+        auto_compact: Default::default(),
+        relay: RelayProfile {
+            id: "copilot-e2e-3408".into(),
+            name: "Copilot E2E".into(),
+            relay_mode: RelayMode::PureApi,
+            protocol: RelayProtocol::ChatCompletions,
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model_list: "claude-sonnet-4.5".into(),
+            auth_contents: json!({
+                "codex_plus_account": "copilot",
+                "copilot_token": "tid=mock-copilot-token",
+                "expires_at_ms": future_ms,
+                "api_base": format!("http://{addr}")
+            })
+            .to_string(),
+            ..RelayProfile::default()
+        },
+        extra: Default::default(),
+        credentials: Default::default(),
+    };
+    let mut gw = GatewaySettings {
+        providers: vec![copilot_provider],
+        auto_models: false,
+        ..GatewaySettings::default()
+    };
+    gw.bindings.insert(
+        "claude".into(),
+        AgentBinding {
+            enabled: true,
+            model: "claude-sonnet-4.5".into(),
+            ..AgentBinding::default()
+        },
+    );
+    let plan = route::resolve_plan(&gw, &ToolId::Claude, "claude-sonnet-4.5", None).unwrap();
+
+    let outcome = pipeline::open(
+        &BackendSettings::default(),
+        &plan,
+        GatewayRequest {
+            responses_body,
+            anthropic: None,
+            user_agent: None,
+            session_headers: ProxySessionHeaders {
+                session_id: None,
+                thread_id: None,
+                opencode_session: None,
+                client_identity: &[],
+            },
+            live_request_id: None,
+            auto_retry: false,
+            is_stream: false,
+            upstream_path: "/responses",
+            client: None,
+            queue_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3) 断言真实 HTTP 返回 200
+    let response = match outcome.upstream {
+        GatewayUpstream::Pipeline(resp) => resp,
+        GatewayUpstream::Native(_) => panic!("期望走 Pipeline 代理链路，实际走了 Native"),
+        GatewayUpstream::Cooling(_) => panic!("期望走 Pipeline 代理链路，实际返回 Cooling"),
+    };
+    assert_eq!(response.status_code, 200);
+    let body_bytes = response
+        .response
+        .expect("应拿到真实 HTTP 响应体")
+        .bytes()
+        .await
+        .unwrap();
+    let upstream_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(
+        upstream_json["choices"][0]["message"]["content"],
+        "Copilot E2E OK"
+    );
+
+    // 4) 断言 mock Copilot 服务端在线路上真正收到的 HTTP 头和 JSON body 完全合规
+    let (raw_head, wire_body) = captured
+        .lock()
+        .await
+        .clone()
+        .expect("mock Copilot 服务端应收到真实 HTTP 请求");
+    assert!(
+        raw_head.starts_with("POST /chat/completions "),
+        "应打到 /chat/completions：{raw_head}"
+    );
+    assert!(
+        raw_head
+            .to_ascii_lowercase()
+            .contains("copilot-vision-request: true"),
+        "含图片请求必须带 Copilot-Vision-Request: true：{raw_head}"
+    );
+    // claude-sonnet-4.5 不在 OpenAI reasoning_effort 白名单里，应干净省略而不发未知字段
+    assert!(wire_body.get("reasoning_effort").is_none(), "{wire_body}");
+    assert!(wire_body.get("thinking").is_none(), "{wire_body}");
+    assert!(wire_body.get("enable_thinking").is_none(), "{wire_body}");
+    assert!(wire_body.get("reasoning_split").is_none(), "{wire_body}");
+    assert!(
+        wire_body.get("tool_choice").is_none(),
+        "悬空的 web_search tool_choice 应被移除：{wire_body}"
+    );
+    let func = &wire_body["tools"][0]["function"];
+    assert!(
+        func.get("description").is_none(),
+        "null description 不应下发：{func}"
+    );
+    assert!(
+        func.get("strict").is_none(),
+        "不应下发 strict: false：{func}"
+    );
+    assert_eq!(
+        func["parameters"]["required"],
+        json!([]),
+        "null required 应正规化为空数组：{func}"
+    );
+    assert_eq!(
+        func["parameters"]["properties"]["paths"]["items"],
+        json!({})
+    );
+    assert!(
+        func["parameters"]["properties"]["paths"]
+            .get("description")
+            .is_none(),
+        "嵌套属性 description: null 不应下发：{func}"
+    );
+    let assistant_msg = wire_body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert!(
+        assistant_msg.get("reasoning_content").is_none(),
+        "{assistant_msg}"
+    );
+    assert_eq!(
+        assistant_msg["tool_calls"][0]["function"]["arguments"],
+        "{}"
+    );
+}
+
+#[tokio::test]
+async fn foreign_compaction_checkpoint_generates_handoff_and_caches_per_scope() {
+    use codex_plus_core::gateway::pipeline::{self, GatewayRequest, GatewayUpstream};
+    use codex_plus_core::gateway::route;
+    use codex_plus_core::gateway::store::{AgentBinding, GatewayProvider, GatewaySettings};
+    use codex_plus_core::protocol_proxy::ProxySessionHeaders;
+    use codex_plus_core::settings::{BackendSettings, RelayMode, RelayProfile, RelayProtocol};
+    use codex_plus_core::tools::ToolId;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    // 改进程级环境变量必须持全局锁并 RAII 还原。
+    let _global_lock = crate::common::global_state_lock();
+    struct EnvRestore {
+        codex_home: Option<std::ffi::OsString>,
+        state_dir: Option<std::ffi::OsString>,
+    }
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.codex_home {
+                    Some(val) => std::env::set_var("CODEX_HOME", val),
+                    None => std::env::remove_var("CODEX_HOME"),
+                }
+                match &self.state_dir {
+                    Some(val) => std::env::set_var("CODEX_PLUS_STATE_DIR", val),
+                    None => std::env::remove_var("CODEX_PLUS_STATE_DIR"),
+                }
+            }
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let codex_home = temp.path().join("codex-home");
+    let state_dir = temp.path().join("state");
+    let sessions_dir = codex_home
+        .join("sessions")
+        .join("2026")
+        .join("12")
+        .join("07");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let thread_id = "019c9999-aaaa-7bbb-8ccc-dddddddddddd";
+    let rollout_path = sessions_dir.join(format!("rollout-2026-12-07T00-00-00-{thread_id}.jsonl"));
+    let rollout_lines = [
+        json!({
+            "type": "response_item",
+            "timestamp": "2026-12-07T00:00:01Z",
+            "payload": {
+                "type": "message",
+                "id": "msg_u1",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "GOAL_MARKER: fix foreign compaction handoff" }]
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "timestamp": "2026-12-07T00:00:02Z",
+            "payload": {
+                "type": "message",
+                "id": "msg_a1",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "PROGRESS_MARKER: inspected proxy retry path" }]
+            }
+        }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(&rollout_path, rollout_lines).unwrap();
+
+    let _restore = EnvRestore {
+        codex_home: std::env::var_os("CODEX_HOME"),
+        state_dir: std::env::var_os("CODEX_PLUS_STATE_DIR"),
+    };
+    unsafe {
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::set_var("CODEX_PLUS_STATE_DIR", &state_dir);
+    }
+
+    // 1) 启动本地 mock Responses 上游（支持多请求：拒收 400 -> 摘要 200 -> 交接重试 200 -> 缓存命中 200）
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen_bodies);
+    let server = tokio::spawn(async move {
+        for _ in 0..5 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let (end, length) = loop {
+                let read = stream.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    return;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buffer[..pos]);
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    break (pos + 4, length);
+                }
+            };
+            while buffer.len() < end + length {
+                let read = stream.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    return;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            let body: Value = serde_json::from_slice(&buffer[end..end + length]).unwrap();
+            seen_server.lock().await.push(body.clone());
+
+            let has_compaction = body["input"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "compaction"));
+            let is_summary_req = body["instructions"]
+                .as_str()
+                .is_some_and(|s| s.contains("text handoff"));
+
+            let (status_line, resp_body) = if has_compaction {
+                (
+                    "HTTP/1.1 400 Bad Request",
+                    json!({
+                        "error": {
+                            "code": "foreign_compaction_checkpoint",
+                            "message": "This conversation contains an opaque compaction checkpoint that WorkBuddy cannot read."
+                        }
+                    })
+                    .to_string(),
+                )
+            } else if is_summary_req {
+                (
+                    "HTTP/1.1 200 OK",
+                    json!({
+                        "id": "resp_summary",
+                        "object": "response",
+                        "status": "completed",
+                        "output_text": "HANDOFF_FROM_MOCK_UPSTREAM"
+                    })
+                    .to_string(),
+                )
+            } else {
+                (
+                    "HTTP/1.1 200 OK",
+                    json!({
+                        "id": "resp_final",
+                        "object": "response",
+                        "status": "completed",
+                        "output_text": "FINAL_ANSWER_OK"
+                    })
+                    .to_string(),
+                )
+            };
+            let response = format!(
+                "{status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let make_provider = |id: &str, key: &str| GatewayProvider {
+        linked_codex_relay: None,
+        owner: String::new(),
+        enabled: true,
+        source: String::new(),
+        price: None,
+        model_prices: Default::default(),
+        model_windows: Default::default(),
+        context_window: None,
+        proxy: String::new(),
+        key_rpm: None,
+        key_concurrency: None,
+        upstream_new: Vec::new(),
+        upstream_gone: Vec::new(),
+        models_checked_at_ms: 0,
+        newapi_access: None,
+        subscription_policy: None,
+        upstream_meta: Default::default(),
+        upstream_reasoning: None,
+        auto_compact: Default::default(),
+        relay: RelayProfile {
+            id: id.into(),
+            name: id.into(),
+            relay_mode: RelayMode::PureApi,
+            protocol: RelayProtocol::Responses,
+            base_url: format!("http://{addr}/v1"),
+            api_key: key.into(),
+            model: "hy4flash-free".into(),
+            model_list: "hy4flash-free".into(),
+            ..RelayProfile::default()
+        },
+        extra: Default::default(),
+        credentials: Default::default(),
+    };
+
+    let mut gw = GatewaySettings {
+        providers: vec![make_provider("workbuddy-3533", "sk-wb")],
+        auto_models: false,
+        ..GatewaySettings::default()
+    };
+    gw.bindings.insert(
+        "codex".into(),
+        AgentBinding {
+            enabled: true,
+            model: "hy4flash-free".into(),
+            ..AgentBinding::default()
+        },
+    );
+    let plan = route::resolve_plan(&gw, &ToolId::Codex, "hy4flash-free", None).unwrap();
+
+    let request_body = json!({
+        "model": "hy4flash-free",
+        "stream": false,
+        "input": [
+            { "type": "compaction", "encrypted_content": "foreign-encrypted-blob-3533" },
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "continue please" }] }
+        ]
+    });
+
+    // 2) 第一次请求：上游 400 -> 读 rollout 发摘要 -> 自动替换为文字交接重试成功（共 3 次上游交互）
+    let outcome = pipeline::open(
+        &BackendSettings::default(),
+        &plan,
+        GatewayRequest {
+            responses_body: request_body.clone(),
+            anthropic: None,
+            user_agent: None,
+            session_headers: ProxySessionHeaders {
+                session_id: Some(thread_id),
+                thread_id: Some(thread_id),
+                opencode_session: None,
+                client_identity: &[],
+            },
+            live_request_id: None,
+            auto_retry: false,
+            is_stream: false,
+            upstream_path: "/responses",
+            client: None,
+            queue_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+    let resp = match outcome.upstream {
+        GatewayUpstream::Pipeline(resp) => resp,
+        _ => panic!("期望走 Pipeline"),
+    };
+    assert_eq!(resp.status_code, 200);
+    let bytes = resp.response.unwrap().bytes().await.unwrap();
+    let payload: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(payload["output_text"], "FINAL_ANSWER_OK");
+
+    {
+        let bodies = seen_bodies.lock().await;
+        assert_eq!(bodies.len(), 3, "应经历 400 拒收 -> 摘要请求 -> 交接重试");
+        assert!(
+            bodies[1]["input"].to_string().contains("GOAL_MARKER"),
+            "摘要请求应携带 rollout 可见历史"
+        );
+        assert!(
+            bodies[2]["input"]
+                .to_string()
+                .contains("HANDOFF_FROM_MOCK_UPSTREAM"),
+            "重试请求应使用生成的文字交接替换压缩检查点"
+        );
+    }
+
+    // 3) 第二次发给同一拒收 scope：直接命中缓存，不先挨 400（只增加 1 次请求）
+    let outcome2 = pipeline::open(
+        &BackendSettings::default(),
+        &plan,
+        GatewayRequest {
+            responses_body: request_body.clone(),
+            anthropic: None,
+            user_agent: None,
+            session_headers: ProxySessionHeaders {
+                session_id: Some(thread_id),
+                thread_id: Some(thread_id),
+                opencode_session: None,
+                client_identity: &[],
+            },
+            live_request_id: None,
+            auto_retry: false,
+            is_stream: false,
+            upstream_path: "/responses",
+            client: None,
+            queue_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+    let resp2 = match outcome2.upstream {
+        GatewayUpstream::Pipeline(resp) => resp,
+        _ => panic!("期望走 Pipeline"),
+    };
+    assert_eq!(resp2.status_code, 200);
+    assert_eq!(
+        seen_bodies.lock().await.len(),
+        4,
+        "同一拒收 scope 后续请求应直接命中缓存，只发 1 次请求"
+    );
+
+    server.abort();
 }

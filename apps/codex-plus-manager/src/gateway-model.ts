@@ -48,7 +48,7 @@ export type AgentBinding = {
 export type GatewaySettings = {
   version: number;
   bindings: Partial<Record<GatewayAgentId, AgentBinding>>;
-  keyPolicy: { mode: KeyRotationMode };
+  keyPolicy: { mode: KeyRotationMode; disableOnAuthError?: boolean };
   restoreOnExit: boolean;
   /** 左键点托盘图标弹出快捷面板（旧版后端没有这个字段，视为开）。 */
   trayPanel?: boolean;
@@ -70,6 +70,12 @@ export type GatewaySettings = {
   hideOwnModels?: string[];
   /** 子智能体按 Codex 实际请求的模型发送，不继承父回合身份（默认关）。 */
   subagentModelFollowRequest?: boolean;
+  /** 敏感数据脱敏与还原配置（#3181）。 */
+  redaction?: {
+    enabled?: boolean;
+    builtinPatterns?: boolean;
+    rules?: Array<{ id: string; name: string; pattern: string; isRegex?: boolean; enabled?: boolean }>;
+  };
 };
 
 export type ProviderCompaction = {
@@ -117,8 +123,12 @@ export type GatewayPoolEntry = {
   stripResponsesImageDetail?: boolean;
   /** 转发前移除 Responses `include` 里的 `output.encrypted_content`。旧版后端没有。 */
   stripResponsesOutputEncryptedContent?: boolean;
+  /** 大图压缩：超过阈值的 base64 图片缩放转 JPEG。旧版后端没有。 */
+  imageCompress?: boolean;
   /** 不向该上游发送 `tool_search`（#2868）。旧版后端没有。 */
   disableToolSearch?: boolean;
+  /** 供应商级 Multi-Agent 子代理协议默认（"" 自动 / "v1" / "v2"）（#3486）。旧版后端没有。 */
+  multiAgent?: string;
   /** 归哪个 Agent 的页面：codex（引用 Codex 直连供应商的）、claude（Claude 页添加或导入的）；本地服务页加的为空。旧版后端没有。 */
   owner?: "codex" | "claude" | null;
   /** 引用的 Codex 直连供应商 id：地址、Key、模型在 Codex「连接与供应商」里改，共享供应商里只读。旧版后端没有。 */
@@ -197,6 +207,8 @@ export type CredentialView = {
   id: string;
   kind: "account" | "key";
   label: string;
+  /** 用户给 API Key 填写的备注名（#3367）。 */
+  note?: string;
   plan: string;
   quota?: ProviderQuota | null;
   settings: CredentialSettings;
@@ -205,17 +217,26 @@ export type CredentialView = {
 /** 已保存的 new-api 访问令牌：只有打码后的样子和用户 ID。 */
 export type NewApiAccessView = { masked: string; userId: string };
 
-/** 供应商已保存的一个 Key：后端只给标识和打码后的样子，原文不出后端。删除 / 替换按 `id`。 */
-export type ProviderKeyView = { id: string; masked: string };
+/** 供应商已保存的一个 Key：后端只给标识、自定义备注和打码后的样子，原文不出后端。删除 / 替换按 `id`。 */
+export type ProviderKeyView = { id: string; name?: string; masked: string };
 
-/** Key 池健康状态里的 Key 标识换成打码后的 Key 显示；只剩一个 Key 时 Key 池按 `primary` 记。找不到就原样显示标识。 */
+/** Key 池健康状态里的 Key 标识换成备注名或打码后的 Key 显示；只剩一个 Key 时 Key 池按 `primary` 记。找不到就原样显示标识。 */
 export function keyLabel(keys: ProviderKeyView[] | undefined, keyId: string): string {
   const list = keys ?? [];
   const found = list.find((key) => key.id === keyId) ?? (keyId === "primary" && list.length === 1 ? list[0] : undefined);
-  return found ? found.masked : keyId;
+  return found ? (found.name?.trim() || found.masked) : keyId;
 }
 
-export type ProviderPrice = { currency: string; input: number; cachedInput: number; output: number };
+export type ProviderPrice = {
+  currency: string;
+  input: number;
+  cachedInput: number;
+  output: number;
+  fastMultiplier?: number | null;
+  fastInput?: number | null;
+  fastCachedInput?: number | null;
+  fastOutput?: number | null;
+};
 
 export type GroupMember = { model: string; weight: number };
 export type GatewayGroupEntry = {
@@ -234,6 +255,19 @@ export type GatewayGroupEntry = {
 };
 
 type GroupOrder = Pick<GatewayGroupEntry, "mode" | "members">;
+
+/** 路由页上一个 Agent 的路由组（#2972）。 */
+export type AgentGroupsView = {
+  agent: string;
+  name: string;
+  /** 已接入本地服务（排在前面）。 */
+  connected: boolean;
+  /** 单独配置过；否则沿用共用的那份（第一次改时复制过来）。 */
+  customized: boolean;
+  groups: GatewayGroupEntry[];
+  /** 组成员（和图像输入模型）→ 对这个 Agent 用不了的原因。成员保留，只是不参与调用。 */
+  unavailable: Record<string, string>;
+};
 
 export function canReorderGroupMembers({ mode, members }: GroupOrder): boolean {
   return (mode === "inOrder" || mode === "rotate") && members.length > 1;
@@ -437,7 +471,10 @@ export type GatewayPayload = {
   relayProfilesEnabled?: boolean;
   /** 网关自己的共享供应商（不含 Key）。 */
   pool: GatewayPoolEntry[];
+  /** 共用的那份路由组（还没单独配置的 Agent 沿用它）；换成某个 Agent 的视角后是它自己的（见 `payloadForAgent`）。 */
   groups: GatewayGroupEntry[];
+  /** 各 Agent 自己的路由组（#2972），已接入的在前；旧版后端没有。 */
+  agentGroups?: AgentGroupsView[];
   agents: GatewayAgentView[];
   health: { keys: KeyHealthView[]; providers: ProviderHealthView[] };
   /** 旧版后端没有这个字段。 */
@@ -684,6 +721,57 @@ export function bindingFromDraft(draft: BindingDraft, previous: AgentBinding | u
 }
 
 export const GROUP_MODEL_PREFIX = "group/";
+
+/** 路由组记在哪个 Agent 名下：Claude Desktop 完整功能模式的内部绑定和 Claude Desktop 共用一份（与后端 `group_owner` 一致）。 */
+export function groupOwner(agent: string): string {
+  return agent === "claude-desktop-local" ? "claude-desktop" : agent;
+}
+
+/** 某个 Agent 的路由组（#2972）：单独配置过就是它自己的，否则沿用共用的那份。 */
+export function groupsForAgent(payload: GatewayPayload | null, agent: string): GatewayGroupEntry[] {
+  const owner = groupOwner(agent);
+  return payload?.agentGroups?.find((view) => view.agent === owner)?.groups ?? payload?.groups ?? [];
+}
+
+const agentPayloads = new WeakMap<GatewayPayload, Map<string, GatewayPayload>>();
+
+/**
+ * 换成某个 Agent 的视角：`groups` 换成它的路由组，模型列表、模型下拉、默认模型显示都按这一份算
+ * （与后端 `GatewaySettings::for_agent` 一致）。同一份数据同一个 Agent 返回同一个对象，可直接当依赖。
+ */
+export function payloadForAgent(payload: GatewayPayload | null, agent: string): GatewayPayload | null {
+  if (!payload) return payload;
+  const groups = groupsForAgent(payload, agent);
+  if (groups === payload.groups) return payload;
+  let cache = agentPayloads.get(payload);
+  if (!cache) agentPayloads.set(payload, (cache = new Map()));
+  let scoped = cache.get(agent);
+  if (!scoped) cache.set(agent, (scoped = { ...payload, groups }));
+  return scoped;
+}
+
+/** 所有路由组（共用的和各 Agent 的，按 id 去重，先到先得）：只按 id 找组名时用。 */
+export function allGroups(payload: GatewayPayload | null): GatewayGroupEntry[] {
+  const seen = new Set<string>();
+  const groups: GatewayGroupEntry[] = [];
+  for (const group of [...(payload?.groups ?? []), ...(payload?.agentGroups ?? []).flatMap((view) => view.groups)]) {
+    if (seen.has(group.id)) continue;
+    seen.add(group.id);
+    groups.push(group);
+  }
+  return groups;
+}
+
+/**
+ * 编辑某个 Agent 的路由组时用的数据：成员候选只来自这个 Agent 已接入、已打开的供应商（#2972），
+ * 其余供应商从池里拿掉；`groups` 是它自己的路由组。
+ */
+export function payloadForGroupEditor(payload: GatewayPayload | null, agent: string): GatewayPayload | null {
+  const scoped = payloadForAgent(payload, agent);
+  if (!scoped) return scoped;
+  const exclude = scoped.gateway.bindings[groupOwner(agent)]?.poolExclude ?? [];
+  return { ...scoped, pool: agentPoolProviders(scoped, exclude) };
+}
 
 /** 模型组当作模型时的名字：`group/<组 id>`。 */
 export function groupModelId(id: string): string {
@@ -949,7 +1037,9 @@ export function servingProviders(payload: GatewayPayload | null, model: string, 
 /** 仅解析模型组的当前名称；未找到时由显示入口保留原始值。 */
 export function groupDisplayName(payload: GatewayPayload | null, model: string): string | undefined {
   const key = model.trim().toLowerCase();
-  return payload?.groups.find((group) => groupModelId(group.id).toLowerCase() === key)?.name;
+  const found = (groups: GatewayGroupEntry[]) => groups.find((group) => groupModelId(group.id).toLowerCase() === key)?.name;
+  // 先看当前视角（换成某个 Agent 时是它的组），再看所有 Agent 的。
+  return found(payload?.groups ?? []) ?? found(allGroups(payload));
 }
 
 /** 一个模型名在按钮上的显示：模型名 + 提供它的供应商；模型组显示组名。空串用池里第一个模型。 */
@@ -1273,7 +1363,13 @@ export function memberStatus(payload: GatewayPayload | null, relayId: string, no
     .filter((agent) => agent.last?.result === "answered" && agent.last.steps.at(-1)?.relayId === relayId && nowMs - agent.last.finishedAtMs < RECENT_USE_MS)
     .sort((left, right) => (right.last?.finishedAtMs ?? 0) - (left.last?.finishedAtMs ?? 0))[0];
   if (answered) return { state: "answered", text: "{0} 刚用过", args: [agentName(answered.agent)] };
-  if (unhealthy.length) return { state: "idle", text: "{0} 个 Key · {1} 个冷却中", args: [keyCount, unhealthy.length] };
+  if (unhealthy.length) {
+    const disabled = unhealthy.filter((key) => key.state === "disabled").length;
+    const cooling = unhealthy.length - disabled;
+    if (disabled && !cooling) return { state: "idle", text: "{0} 个 Key · {1} 个已停用", args: [keyCount, disabled] };
+    if (disabled && cooling) return { state: "idle", text: "{0} 个 Key · {1} 个已停用 · {2} 个冷却中", args: [keyCount, disabled, cooling] };
+    return { state: "idle", text: "{0} 个 Key · {1} 个冷却中", args: [keyCount, unhealthy.length] };
+  }
   return { state: "idle", text: "{0} 个 Key", args: [Math.max(keyCount, 1)] };
 }
 
@@ -1309,7 +1405,8 @@ export function routeNarrative(agent: string, record: RouteRecordView, payload: 
   const requested = groupDisplayName(payload, record.requestedModel || record.model) ?? (record.requestedModel || record.model);
   const plan = record.planned.map((member) => `${maskAccountName(member.relayName)}/${groupDisplayName(payload, member.model) ?? member.model}`).join(", ");
   if (record.groupId) {
-    const group = payload?.groups.find((item) => item.id === record.groupId);
+    const group = groupsForAgent(payload, agent).find((item) => item.id === record.groupId)
+      ?? allGroups(payload).find((item) => item.id === record.groupId);
     lines.push({ tone: "muted", text: "{0} 请求 {1}，交给模型组「{2}」：{3}", args: [who, requested, group?.name ?? record.groupId, plan] });
     if (record.planned[0]) lines.push({ tone: "step", text: "{0} 排在第一个。", args: [maskAccountName(record.planned[0].relayName)] });
   } else {
@@ -1467,7 +1564,7 @@ const GATEWAY_EXTRA_PRESETS: GatewayPreset[] = [
   },
 ];
 
-function toGatewayPreset(preset: ProviderPreset, section: PresetSection): GatewayPreset {
+export function toGatewayPreset(preset: ProviderPreset, section: PresetSection): GatewayPreset {
   return {
     key: preset.id,
     name: preset.name,
@@ -1476,7 +1573,7 @@ function toGatewayPreset(preset: ProviderPreset, section: PresetSection): Gatewa
     model: preset.model,
     modelList: preset.modelList ?? (preset.model ? [preset.model] : []),
     section,
-    apiKeyUrl: preset.apiKeyUrl,
+    apiKeyUrl: preset.apiKeyUrl || preset.websiteUrl,
   };
 }
 
@@ -1533,13 +1630,17 @@ export type ProviderDraft = {
   stripResponsesImageDetail?: boolean;
   /** 转发前移除 Responses `include` 里的 `output.encrypted_content`。 */
   stripResponsesOutputEncryptedContent?: boolean;
+  /** 大图压缩：超过阈值的 base64 图片缩放转 JPEG。 */
+  imageCompress?: boolean;
   /** 不向上游发送 `tool_search`：上游 400 时开启（#2868）。 */
   disableToolSearch?: boolean;
+  /** 供应商级 Multi-Agent 子代理协议默认（"" 自动 / "v1" / "v2"）（#3486）。 */
+  multiAgent?: string;
   /** 自定义请求头（#3075）：测试、拉模型、实际请求都带上；不带表示不改。 */
   customHeaders?: ProviderHeaderRow[];
 };
 
-const NO_PRICE = { priceCurrency: "CNY", priceInput: "", priceCached: "", priceOutput: "", proxy: "", stripImageGenerationTool: false, stripResponsesImageDetail: false, stripResponsesOutputEncryptedContent: false, disableToolSearch: false };
+const NO_PRICE = { priceCurrency: "CNY", priceInput: "", priceCached: "", priceOutput: "", proxy: "", stripImageGenerationTool: false, stripResponsesImageDetail: false, stripResponsesOutputEncryptedContent: false, imageCompress: false, disableToolSearch: false, multiAgent: "" };
 
 export function providerDraftFromPreset(preset: GatewayPreset | null): ProviderDraft {
   if (!preset) return { name: "", baseUrl: "", keys: "", protocol: "chatCompletions", model: "", modelList: "", ...NO_PRICE };
@@ -1572,7 +1673,9 @@ export function providerDraftFromEntry(entry: GatewayPoolEntry): ProviderDraft {
     subscriptionPolicy: entry.subscriptionPolicy == null ? entry.subscriptionPolicy : normalizeSubscriptionPolicy(entry.subscriptionPolicy),
     stripResponsesImageDetail: entry.stripResponsesImageDetail === true,
     stripResponsesOutputEncryptedContent: entry.stripResponsesOutputEncryptedContent === true,
+    imageCompress: entry.imageCompress === true,
     disableToolSearch: entry.disableToolSearch === true,
+    multiAgent: entry.multiAgent === "v1" || entry.multiAgent === "v2" ? entry.multiAgent : "",
     customHeaders: providerHeaderRows(entry.customHeaders),
   };
 }
@@ -1593,7 +1696,9 @@ export function providerInput(draft: ProviderDraft) {
     ...(draft.subscriptionPolicy !== undefined ? { subscriptionPolicy: draft.subscriptionPolicy } : {}),
     stripResponsesImageDetail: draft.stripResponsesImageDetail === true,
     stripResponsesOutputEncryptedContent: draft.stripResponsesOutputEncryptedContent === true,
+    imageCompress: draft.imageCompress === true,
     disableToolSearch: draft.disableToolSearch === true,
+    multiAgent: draft.multiAgent === "v1" || draft.multiAgent === "v2" ? draft.multiAgent : "",
     ...(draft.customHeaders !== undefined ? { customHeaders: providerHeaderInputs(draft.customHeaders) } : {}),
   };
 }
@@ -1724,7 +1829,10 @@ export function currencySymbol(currency: string): string {
 }
 
 export function formatMoney(amount: number, currency: string): string {
-  return `${currencySymbol(currency)}${amount.toFixed(2)}`;
+  const formatted = Number.isFinite(amount)
+    ? amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : amount.toFixed(2);
+  return `${currencySymbol(currency)}${formatted}`;
 }
 
 /** 缓存命中率（命中的输入 / 全部输入），没有输入时为 null。 */

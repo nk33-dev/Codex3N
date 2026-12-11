@@ -169,7 +169,7 @@ test("enhancement switches come only from the settings catalog", () => {
   const catalogStrings = new Set(enhancementCatalogStrings());
   for (const name of ENHANCEMENT_COMPONENTS) {
     const node = component(name);
-    // 启动急救页另有两个不属于设置清单的本地拓展整体开关（立即生效，不走设置表单）。
+    // 启动急救页另有不属于设置清单的本地拓展整体开关与系统级权限策略开关（立即生效，不走设置表单）。
     assert.deepEqual(elements(node).filter((element) => element.tagName.getText(app) === "FeatureToggle"
       && /^t\("/.test(attribute(element, "title") ?? "")).map((element) => attribute(element, "title")),
     name === "StartupRescueScreen" ? ['t("启用本地拓展")', 't("下次启动跳过拓展")'] : [], `${name} has a hard-coded switch`);

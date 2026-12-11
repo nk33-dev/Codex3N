@@ -54,7 +54,7 @@ export const isKnownRoute = (target: string): target is Route => routes.some((it
  * 新增页面时**必须**想清楚归属：默认可见会让 Codex 专属功能在 Grok 下露出来。
  */
 export const routes: Array<{ id: Route; label: string; icon: LucideIcon; tool?: string; tools?: readonly string[] }> = [
-  // 首页：整个程序的落脚页，专门放赞助商推荐（原「推荐内容」页并进来）。
+  // 首页：整个程序的落脚页，呈现双 Agent 启动台、工作台状态概览与精选推荐。
   { id: "home", get label() { return t("首页"); }, icon: House },
   // 「Codex 连接」：连接方式（经网关 / 直连）+ 直连供应商 + 高级；原「旧版供应商配置」「旧版代理设置」合成这一页。
   { id: "relay", get label() { return t("连接与供应商"); }, icon: Cable, tool: "codex" },
@@ -209,7 +209,7 @@ export function routeTitle(route: Route) {
 /** 页面副标题。 */
 export function routeSubtitle(route: Route) {
   const subtitles: Record<Route, string> = {
-    home: t("赞助商推荐：支持 Codex++ 的服务"),
+    home: t("Codex 与 Claude 启动台、本地服务与今日状态概览"),
     relay: t("管理 API 供应商、协议、Key 与配置文件"),
     claudeProviders: t("Claude Code 的连接方式（聚合 / 直连）、供应商开关与默认模型"),
     claudeDesktopProviders: t("Claude Desktop 经本地服务使用的供应商、模型组与默认模型"),
@@ -228,7 +228,7 @@ export function routeSubtitle(route: Route) {
     pluginMarket: t("Codex 官方插件目录：检索插件，按需下载并安装到 Codex"),
     agentCache: t("扫描 Codex、Claude 与 Codex++ 的已知缓存目录，由你选择清理项目。"),
     agentCollaboration: t("连接 Codex、DeepSeek Harness、Claude Code 与 Google Antigravity，派发任务并查看结果。"),
-    computerUse: t("复用 ChatGPT.app 的 Computer Use 与 Chrome 控制，通过 MCP 接给 Claude Code、Claude Desktop、DeepSeek Harness、ZCode、WorkBuddy 与 Devin。"),
+    computerUse: t("复用 ChatGPT.app 的 Computer Use 与 Chrome 控制，通过 MCP 接给 Claude Code、BaoCode、Antigravity、Claude Desktop、DeepSeek Harness、ZCode、WorkBuddy 与 Devin。"),
     remoteControl: t("在浏览器里查看和操控 Codex 桌面的会话：发消息、停止、审批命令、回答提问"),
     hub: t("任意 Agent 经 Codex++ 接入任意供应商：谁在用、走哪家、是否健康，一屏看全"),
     gateway: t("选择哪些 Agent 经 Codex++ 本地服务接入，以及它们默认用哪个模型"),

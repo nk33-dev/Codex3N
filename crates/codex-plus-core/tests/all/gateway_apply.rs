@@ -75,7 +75,9 @@ fn deepseek_input() -> ProviderInput {
         subscription_policy: None,
         strip_responses_image_detail: None,
         strip_responses_output_encrypted_content: None,
+        image_compress: None,
         disable_tool_search: None,
+        multi_agent: None,
         custom_headers: None,
     }
 }
@@ -99,7 +101,9 @@ fn codex_metadata_disables_search_tool_for_kimi_and_auto_group() {
         subscription_policy: None,
         strip_responses_image_detail: None,
         strip_responses_output_encrypted_content: None,
+        image_compress: None,
         disable_tool_search: None,
+        multi_agent: None,
         custom_headers: None,
     };
     create_provider(&ctx.gateway, &kimi, "preset:kimi", None).unwrap();
@@ -2278,7 +2282,9 @@ fn codex_gateway_catalog_carries_display_names_reasoning_and_provider_groups() {
             subscription_policy: None,
             strip_responses_image_detail: None,
             strip_responses_output_encrypted_content: None,
+            image_compress: None,
             disable_tool_search: None,
+            multi_agent: None,
             custom_headers: None,
         },
         "",
@@ -2323,7 +2329,8 @@ fn codex_gateway_catalog_carries_display_names_reasoning_and_provider_groups() {
     };
 
     let opus = model("claude-opus-5-5");
-    assert_eq!(opus["display_name"], "Claude-Opus-5-5");
+    // 破折号写法（Anthropic 原生 ID）在查表兜底里归一到点号条目，显示名来自内置资产。
+    assert_eq!(opus["display_name"], "Claude Opus 5.5");
     assert!(
         opus["supported_reasoning_levels"]
             .as_array()
@@ -2363,8 +2370,8 @@ fn codex_gateway_catalog_carries_display_names_reasoning_and_provider_groups() {
             .get("codex_plus_favorite")
             .is_none()
     );
-    // 只有一家的模型照旧用裸名、不带后缀。
-    assert_eq!(model("claude-opus-5-5")["display_name"], "Claude-Opus-5-5");
+    // 只有一家的模型照旧用裸名、不带后缀（显示名来自 Anthropic 资产）。
+    assert_eq!(model("claude-opus-5-5")["display_name"], "Claude Opus 5.5");
     let group = model("group/daily");
     assert_eq!(group["display_name"], "Daily");
     assert_eq!(group["description"], "Daily · 模型组");
@@ -2409,7 +2416,7 @@ fn codex_gateway_catalog_carries_display_names_reasoning_and_provider_groups() {
         metadata.get("claude-opus-5-5"),
     )
     .unwrap();
-    assert_eq!(ui["displayName"], "Claude-Opus-5-5");
+    assert_eq!(ui["displayName"], "Claude Opus 5.5");
     assert!(
         ui["supportedReasoningEfforts"]
             .as_array()
@@ -2479,7 +2486,9 @@ fn codex_group_offers_fast_only_when_every_member_supports_it() {
                 subscription_policy: None,
                 strip_responses_image_detail: None,
                 strip_responses_output_encrypted_content: None,
+                image_compress: None,
                 disable_tool_search: None,
+                multi_agent: None,
                 custom_headers: None,
             },
             "",
@@ -3480,12 +3489,14 @@ fn gateway_provider_proxy_is_its_own_setting() {
         input: 2.0,
         cached_input: 0.1,
         output: 10.0,
+        ..Default::default()
     };
     let pro = codex_plus_core::gateway::store::ProviderPrice {
         currency: "USD".into(),
         input: 4.0,
         cached_input: 0.2,
         output: 16.0,
+        ..Default::default()
     };
     let saved = codex_plus_core::gateway::apply::set_provider_extras(
         &ctx.gateway,
@@ -3940,6 +3951,73 @@ fn disabled_group_refreshes_live_agent_configs_and_goal_catalog() {
     assert_eq!(opencode_config["small_model"], "codexplus/group/daily");
 }
 
+/// #3467：按 Claude 实际绑定的目标模型路由决定是否注入 `CLAUDE_CODE_AUTO_MODE_SERVER=0`：
+/// - 命中非 Anthropic 协议或第三方 Anthropic 兼容中转时注入；
+/// - 仅当全部目标模型的候选都为指向 `https://api.anthropic.com` 的官方原生直通端点时不注入，
+///   即便共享池里还有其他无关的非 Anthropic 供应商；且 `refresh_enabled` 会将旧键从 settings.json 移除。
+#[test]
+fn claude_gateway_provider_disables_auto_mode_server_by_actual_routed_upstreams() {
+    let fixture = fixture(57411);
+    let ctx = &fixture.ctx;
+    std::fs::create_dir_all(&ctx.codex_home).unwrap();
+
+    // 1. 预置的 DeepSeek 为 ChatCompletions：默认路由命中非 Anthropic 上游，必须注入。
+    let selected = binding();
+    enable_binding(ctx, &ToolId::Claude, selected.clone()).unwrap();
+    assert_eq!(
+        read_settings_json(ctx)["env"]["CLAUDE_CODE_AUTO_MODE_SERVER"],
+        "0"
+    );
+
+    // 2. 新增一家第三方 Anthropic 兼容中转，并把 Claude 默认模型切到它：仍应注入。
+    let mut third_party_anthropic = deepseek_input();
+    third_party_anthropic.name = "第三方 Anthropic 中转".into();
+    third_party_anthropic.base_url = "https://relay.example.com".into();
+    third_party_anthropic.protocol = RelayProtocol::AnthropicMessages;
+    third_party_anthropic.model = "claude-relay".into();
+    third_party_anthropic.model_list = "claude-relay".into();
+    let (_, third_party_id) =
+        create_provider(&ctx.gateway, &third_party_anthropic, "custom", None).unwrap();
+    let mut relay_binding = selected.clone();
+    relay_binding.model = "claude-relay".into();
+    relay_binding.claude_roles = ClaudeRoleModels::default();
+    enable_binding(ctx, &ToolId::Claude, relay_binding).unwrap();
+    assert_eq!(
+        read_settings_json(ctx)["env"]["CLAUDE_CODE_AUTO_MODE_SERVER"],
+        "0"
+    );
+
+    // 3. 把这家供应商改为官方原生直通端点 https://api.anthropic.com：
+    // 即使池里还有无关的 DeepSeek（ChatCompletions），Claude 实际命中的全是官方直通，
+    // refresh_enabled 后 settings.json 里的 CLAUDE_CODE_AUTO_MODE_SERVER 必须被移除。
+    let mut official_anthropic = third_party_anthropic;
+    official_anthropic.name = "Anthropic 官方".into();
+    official_anthropic.base_url = "https://api.anthropic.com".into();
+    update_provider(&ctx.gateway, &third_party_id, &official_anthropic).unwrap();
+    assert_eq!(refresh_enabled(ctx).unwrap(), 1);
+    assert!(
+        read_settings_json(ctx)["env"]
+            .get("CLAUDE_CODE_AUTO_MODE_SERVER")
+            .is_none(),
+        "切到官方原生直通 Anthropic 后，settings.json 不应残留 CLAUDE_CODE_AUTO_MODE_SERVER"
+    );
+
+    // 4. 若其中一个角色（如 haiku）路由到非官方模型，应重新注入。
+    let mut mixed_roles = ctx
+        .gateway
+        .load()
+        .unwrap()
+        .binding(&ToolId::Claude)
+        .unwrap()
+        .clone();
+    mixed_roles.claude_roles.haiku = "deepseek-v4-pro".into();
+    enable_binding(ctx, &ToolId::Claude, mixed_roles).unwrap();
+    assert_eq!(
+        read_settings_json(ctx)["env"]["CLAUDE_CODE_AUTO_MODE_SERVER"],
+        "0"
+    );
+}
+
 #[test]
 fn empty_binding_keeps_qualified_provider_model_when_its_namesake_group_is_disabled() {
     let fixture = fixture(57392);
@@ -4177,6 +4255,11 @@ fn direct_aggregates_move_into_the_gateway_as_linked_providers_and_a_group() {
         default_relay_id: String::new(),
         sync_default_member_login: false,
         auto_review_relay_id: String::new(),
+        memory_relay_id: String::new(),
+        memory_extract_model: String::new(),
+        memory_consolidation_model: String::new(),
+        title_relay_id: String::new(),
+        title_model: String::new(),
     };
     let settings = BackendSettings {
         relay_profiles: vec![
@@ -4217,7 +4300,10 @@ fn direct_aggregates_move_into_the_gateway_as_linked_providers_and_a_group() {
             .as_deref(),
         Some("relay-a")
     );
-    let group = gateway.group(result.group.as_deref().unwrap()).unwrap();
+    // Codex 的聚合导入进 Codex 自己的模型组列表，不动各 Agent 共用的那份。
+    assert!(gateway.shared_groups().is_empty());
+    let codex_view = gateway.for_agent(&ToolId::Codex);
+    let group = codex_view.group(result.group.as_deref().unwrap()).unwrap();
     assert_eq!(group.name, "聚合 agg");
     assert_eq!(group.mode, GroupMode::Weighted);
     let imported_b = gateway
@@ -4259,7 +4345,7 @@ fn direct_aggregates_move_into_the_gateway_as_linked_providers_and_a_group() {
     let again = import_codex_aggregate(store, &settings, "agg", None).unwrap();
     assert_eq!(again.added, 0);
     assert_eq!(again.group, result.group);
-    assert_eq!(store.load().unwrap().groups.len(), 1);
+    assert_eq!(store.load().unwrap().groups_for("codex").len(), 1);
 
     // 按模型聚合：成员进池就够了，不建组。
     let by_model = import_codex_aggregate(store, &settings, "by-model", None).unwrap();
@@ -5915,7 +6001,9 @@ fn opencode_go_deepseek_metadata_drops_unsupported_medium_on_load() {
         subscription_policy: None,
         strip_responses_image_detail: None,
         strip_responses_output_encrypted_content: None,
+        image_compress: None,
         disable_tool_search: None,
+        multi_agent: None,
         custom_headers: None,
     };
     let (_, opencode_id) =
@@ -6109,7 +6197,9 @@ fn opencode_go_hy4_metadata_uses_upstream_none_and_high() {
         subscription_policy: None,
         strip_responses_image_detail: None,
         strip_responses_output_encrypted_content: None,
+        image_compress: None,
         disable_tool_search: None,
+        multi_agent: None,
         custom_headers: None,
     };
     let (_, go_id) = create_provider(&ctx.gateway, &opencode, "preset:opencode-go", None).unwrap();
@@ -6627,7 +6717,9 @@ fn unsigned_codex_gateway_declares_local_api_identity_for_native_fast() {
             subscription_policy: None,
             strip_responses_image_detail: None,
             strip_responses_output_encrypted_content: None,
+            image_compress: None,
             disable_tool_search: None,
+            multi_agent: None,
             custom_headers: None,
         },
         "",
@@ -7076,5 +7168,183 @@ fn set_pool_member_updates_both_claude_bindings_without_connecting() {
             .unwrap()
             .pool_exclude
             .is_empty()
+    );
+}
+
+/// #3486：聚合网关必须保留供应商级与模型级 Multi-Agent 协议选择，多供应商组收敛为 v1，
+/// 且生成的目录含 v1 条目时自动压下 `[features] multi_agent_v2`，避免第三方上游报 409 owner 冲突。
+#[test]
+fn codex_gateway_preserves_multi_agent_v1_narrows_groups_and_gates_feature_flag() {
+    let fixture = fixture(57410);
+    let ctx = &fixture.ctx;
+
+    // 预置用户已手动开启 `[features] multi_agent_v2 = true` 的 live config.toml。
+    std::fs::create_dir_all(&ctx.codex_home).unwrap();
+    std::fs::write(
+        ctx.codex_home.join("config.toml"),
+        "model = \"old\"\n[features]\nmulti_agent_v2 = true\n",
+    )
+    .unwrap();
+
+    // 供应商 A（第三方 Responses）：供应商级设为 v1，同时单独把某模型覆盖为 disabled。
+    let (_, relay_a_id) = create_provider(
+        &ctx.gateway,
+        &ProviderInput {
+            name: "RelayA".into(),
+            base_url: "https://relay-a.test/v1".into(),
+            protocol: RelayProtocol::Responses,
+            keys: vec!["sk-a".into()],
+            model: "gpt-6.1-sol".into(),
+            model_list: "gpt-6.1-sol\ngpt-6.2-sol".into(),
+            multi_agent: Some("v1".into()),
+            ..Default::default()
+        },
+        "",
+        None,
+    )
+    .unwrap();
+
+    // 验证 update_provider 不传 multi_agent 时保留原有 v1 设置。
+    update_provider(
+        &ctx.gateway,
+        &relay_a_id,
+        &ProviderInput {
+            name: "RelayA".into(),
+            base_url: "https://relay-a.test/v1".into(),
+            protocol: RelayProtocol::Responses,
+            keys: Vec::new(),
+            model: "gpt-6.1-sol".into(),
+            model_list: "gpt-6.1-sol\ngpt-6.2-sol".into(),
+            multi_agent: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let loaded = ctx.gateway.load().unwrap();
+    assert_eq!(
+        loaded.provider(&relay_a_id).unwrap().relay.multi_agent,
+        "v1"
+    );
+
+    // 供应商 B：显式 v2，与 A 共享 gpt-6.1-sol 形成自动组，并有独占模型 gpt-b-only。
+    let (_, relay_b_id) = create_provider(
+        &ctx.gateway,
+        &ProviderInput {
+            name: "RelayB".into(),
+            base_url: "https://relay-b.test/v1".into(),
+            protocol: RelayProtocol::Responses,
+            keys: vec!["sk-b".into()],
+            model: "gpt-6.1-sol".into(),
+            model_list: "gpt-6.1-sol\ngpt-b-only".into(),
+            multi_agent: Some("v2".into()),
+            ..Default::default()
+        },
+        "",
+        None,
+    )
+    .unwrap();
+
+    // 供应商 C：同样 v2，与 B 组成跨供应商模型组（即使两者都是 v2，跨上游仍应收敛到 v1）。
+    let (_, relay_c_id) = create_provider(
+        &ctx.gateway,
+        &ProviderInput {
+            name: "RelayC".into(),
+            base_url: "https://relay-c.test/v1".into(),
+            protocol: RelayProtocol::Responses,
+            keys: vec!["sk-c".into()],
+            model: "gpt-c-only".into(),
+            model_list: "gpt-c-only".into(),
+            multi_agent: Some("v2".into()),
+            ..Default::default()
+        },
+        "",
+        None,
+    )
+    .unwrap();
+
+    ctx.gateway
+        .update(|gateway| {
+            gateway.auto_models = true;
+            // 给 RelayA 的 gpt-6.2-sol 单独设模型级 disabled，验证模型级 > 供应商级。
+            if let Some(provider) = gateway
+                .providers
+                .iter_mut()
+                .find(|provider| provider.relay.id == relay_a_id)
+            {
+                provider.relay.model_metadata =
+                    r#"{"gpt-6.2-sol":{"multi_agent_version":"disabled"}}"#.to_string();
+            }
+            gateway
+                .groups
+                .push(codex_plus_core::gateway::store::GatewayGroup {
+                    id: "mix-v2".into(),
+                    name: "Mix V2".into(),
+                    mode: codex_plus_core::gateway::store::GroupMode::InOrder,
+                    members: vec![
+                        codex_plus_core::gateway::store::GroupMember {
+                            model: format!("{relay_b_id}/gpt-b-only"),
+                            weight: 1,
+                        },
+                        codex_plus_core::gateway::store::GroupMember {
+                            model: format!("{relay_c_id}/gpt-c-only"),
+                            weight: 1,
+                        },
+                    ],
+                    ..Default::default()
+                });
+            Ok(())
+        })
+        .unwrap();
+
+    let mut codex_binding = binding();
+    codex_binding.model = format!("{relay_a_id}/gpt-6.1-sol");
+    enable_binding(ctx, &ToolId::Codex, codex_binding).unwrap();
+
+    // 1. config.toml 的 [features] multi_agent_v2 应被压下为 false。
+    let config_text = codex_config(ctx);
+    let parsed_config: toml::Value = toml::from_str(&config_text).unwrap();
+    assert_eq!(
+        parsed_config["features"]["multi_agent_v2"].as_bool(),
+        Some(false),
+        "含 v1 条目的聚合目录必须压下 features.multi_agent_v2：{config_text}"
+    );
+
+    // 2. 生成的 codex-plus-gateway.json 逐条校验 multi_agent_version。
+    let catalog_path = parsed_config["model_catalog_json"].as_str().unwrap();
+    let catalog_full = if std::path::Path::new(catalog_path).is_absolute() {
+        std::path::PathBuf::from(catalog_path)
+    } else {
+        ctx.codex_home.join(catalog_path)
+    };
+    let catalog: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&catalog_full).unwrap()).unwrap();
+    let find_version = |slug: &str| {
+        catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"].as_str() == Some(slug))
+            .and_then(|item| item["multi_agent_version"].as_str())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        find_version(&format!("{relay_a_id}/gpt-6.1-sol")).as_deref(),
+        Some("v1")
+    );
+    assert_eq!(find_version("gpt-6.2-sol").as_deref(), Some("disabled"));
+    assert_eq!(
+        find_version(&format!("{relay_b_id}/gpt-6.1-sol")).as_deref(),
+        Some("v2")
+    );
+    assert_eq!(find_version("gpt-b-only").as_deref(), Some("v2"));
+    assert_eq!(
+        find_version("gpt-6.1-sol").as_deref(),
+        Some("v1"),
+        "多供应商自动组应收敛为 v1"
+    );
+    assert_eq!(
+        find_version("group/mix-v2").as_deref(),
+        Some("v1"),
+        "跨供应商模型组即使全 v2 也应收敛为 v1"
     );
 }

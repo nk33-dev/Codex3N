@@ -116,6 +116,9 @@
     const work = codexPlusPendingScanWork;
     codexPlusPendingScanWork = {};
     scan(work);
+    if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiIsEnglish()) {
+      codexPlusRefreshInjectedLocale();
+    }
   }
 
   const codexPlusAllScanWork = { sidebar: true, conversation: true, menus: true, shell: true, models: true };
@@ -281,6 +284,9 @@
       }
       try {
         installCodexPlusNavigationEntries();
+        if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiIsEnglish()) {
+          codexPlusRefreshInjectedLocale();
+        }
       } catch {}
     }, 300);
   }

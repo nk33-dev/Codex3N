@@ -360,6 +360,19 @@ pub fn enumerate_processes() -> Vec<WindowsProcessInfo> {
 /// 保留快照失败，供接管等需要区分“没有进程”和“无法探测”的调用方使用。
 #[cfg(windows)]
 pub fn try_enumerate_processes() -> anyhow::Result<Vec<WindowsProcessInfo>> {
+    try_enumerate_processes_matching(|_| true)
+}
+
+/// 高频探测先按文件名筛选，避免为无关进程查询完整路径。
+#[cfg(windows)]
+pub fn enumerate_processes_matching(match_exe: impl Fn(&str) -> bool) -> Vec<WindowsProcessInfo> {
+    try_enumerate_processes_matching(match_exe).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn try_enumerate_processes_matching(
+    match_exe: impl Fn(&str) -> bool,
+) -> anyhow::Result<Vec<WindowsProcessInfo>> {
     use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
     anyhow::ensure!(!snapshot.is_invalid(), "无法创建进程快照");
@@ -380,13 +393,16 @@ pub fn try_enumerate_processes() -> anyhow::Result<Vec<WindowsProcessInfo>> {
     }
     let mut processes = Vec::new();
     loop {
-        let process_id = entry.th32ProcessID;
-        processes.push(WindowsProcessInfo {
-            process_id,
-            parent_process_id: entry.th32ParentProcessID,
-            exe_file: nul_terminated_wide_to_string(&entry.szExeFile),
-            executable_path: query_process_image_path(process_id),
-        });
+        let exe_file = nul_terminated_wide_to_string(&entry.szExeFile);
+        if match_exe(&exe_file) {
+            let process_id = entry.th32ProcessID;
+            processes.push(WindowsProcessInfo {
+                process_id,
+                parent_process_id: entry.th32ParentProcessID,
+                exe_file,
+                executable_path: query_process_image_path(process_id),
+            });
+        }
         if let Err(error) = unsafe { Process32NextW(snapshot, &mut entry) } {
             if exhausted(&error) {
                 return Ok(processes);

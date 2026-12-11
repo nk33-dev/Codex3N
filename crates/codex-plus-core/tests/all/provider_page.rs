@@ -573,6 +573,11 @@ fn fixture_with_aggregate(active_aggregate: bool) -> (Fixture, Value) {
         default_relay_id: String::new(),
         sync_default_member_login: false,
         auto_review_relay_id: String::new(),
+        memory_relay_id: String::new(),
+        memory_extract_model: String::new(),
+        memory_consolidation_model: String::new(),
+        title_relay_id: String::new(),
+        title_model: String::new(),
     }];
     if active_aggregate {
         settings.active_relay_id = "agg".into();
@@ -639,6 +644,9 @@ fn gateway_commands_are_whitelisted_and_codex_only() {
     assert!(gateway_command_allowed("update_gateway_provider", &json!({ "id": "x" })).is_ok());
     assert!(
         gateway_command_allowed("save_gateway_provider_windows", &json!({ "id": "x" })).is_ok()
+    );
+    assert!(
+        gateway_command_allowed("reset_gateway_key_health", &json!({ "relayId": "x" })).is_ok()
     );
     // 白名单外：池以外的写能力（模型组、订阅登录、价格）不给页面。
     for command in [

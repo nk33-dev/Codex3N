@@ -47,6 +47,27 @@ pub struct ClaudeLocalSettings {
     pub code_share_home: Option<bool>,
     /// 启动前把命令行（终端、BaoCode 等）建的 Claude Code 会话登记进 Desktop 的会话列表（默认开）。
     pub import_cli_sessions: bool,
+    /// 开启手机遥控：在本地代理启用 Desktop Remote Control Bridge + 手机 Web/PWA 遥控页（默认关）。
+    pub remote_control: bool,
+    /// 手机遥控是否监听 0.0.0.0（允许同 Wi-Fi / Tailscale 手机扫码直连；关掉则仅监听 127.0.0.1）。
+    pub remote_control_lan: bool,
+    /// 手机遥控固定端口（0 表示自动分配可用端口）。
+    pub remote_control_port: u16,
+    /// 自动接管原版 Claude Desktop：ClaudeMom 在后台运行时，发现用户直接双击启动了未带代理参数的
+    /// 官方 Claude，且上游与证书均已就绪时，自动优雅关闭并改由本地服务重新拉起（默认关）。
+    pub auto_takeover: bool,
+    /// Quick Write（内部代号 sableOtter）：系统级任意应用光标语音听写 / AI 改写悬浮 HUD（默认关）。
+    pub quick_write: bool,
+    /// Watch & Record（录屏示教）：录制屏幕、键鼠操作与麦克风口述轨迹供电脑控制学习（默认关，打开时连带开启电脑控制）。
+    pub watch_record: bool,
+    /// iOS 模拟器 & Android 模拟器内置控制 MCP（默认关）。
+    pub simulator: bool,
+    /// 允许把 Artifact / Frame 安装为独立 macOS 桌面应用（ArtifactApps，默认关）。
+    pub artifact_apps: bool,
+    /// 内置 Chromium 浏览器面板与 Chrome 扩展（builtinBrowser，默认关）。
+    pub builtin_browser: bool,
+    /// 并行子会话（sideSessions，主任务旁可同时开多个子会话，默认关）。
+    pub side_sessions: bool,
 }
 
 impl Default for ClaudeLocalSettings {
@@ -71,6 +92,16 @@ impl Default for ClaudeLocalSettings {
             hide_unrouted_models: true,
             code_share_home: None,
             import_cli_sessions: true,
+            remote_control: false,
+            remote_control_lan: true,
+            remote_control_port: 0,
+            auto_takeover: false,
+            quick_write: false,
+            watch_record: false,
+            simulator: false,
+            artifact_apps: false,
+            builtin_browser: false,
+            side_sessions: false,
         }
     }
 }

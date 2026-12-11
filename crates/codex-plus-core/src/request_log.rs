@@ -46,6 +46,9 @@ pub struct RequestUsage {
     pub cached_tokens_known: bool,
     #[serde(default)]
     pub reasoning_tokens: u64,
+    /// 上游实际返回的服务档位（如 `priority` / `default` / `flex`，#3065）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
 }
 
 impl RequestUsage {
@@ -243,16 +246,76 @@ fn live_requests() -> &'static std::sync::Mutex<std::collections::BTreeMap<Strin
     LIVE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
 }
 
+fn live_cancels()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>> {
+    static CANCELS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    > = std::sync::OnceLock::new();
+    CANCELS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 在请求日志里手动取消一条进行中的请求（#3250）。
+/// 触发其取消通道后，正在等待上游连接或流式接收的任务会立即中断并释放连接。
+pub fn cancel_live_request(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let sender = live_cancels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(trimmed)
+        .cloned();
+    let Some(sender) = sender else {
+        return false;
+    };
+    // 用 send_replace 保证即使此刻尚未有 wait_cancelled 订阅者，取消状态也会立即生效。
+    sender.send_replace(true);
+    update_running_phase(trimmed, "cancelling");
+    true
+}
+
+/// 等待指定进行中请求被手动取消；若不存在或未传 id 则永不返回。
+pub async fn wait_cancelled(id: Option<&str>) {
+    let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return std::future::pending().await;
+    };
+    let rx = live_cancels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(id)
+        .map(tokio::sync::watch::Sender::subscribe);
+    let Some(mut rx) = rx else {
+        return std::future::pending().await;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
 /// 请求开始：先登记到内存里的进行中列表，管理器即可显示「运行中」并计时。
 pub fn start_request(entry: &RequestLogEntry) {
     let mut live = live_requests()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cancels = live_cancels()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     live.insert(entry.id.clone(), entry.clone());
+    cancels
+        .entry(entry.id.clone())
+        .or_insert_with(|| tokio::sync::watch::channel(false).0);
     // 防止异常退出前请求堆积；只保留最近的 64 条进行中记录。
     while live.len() > 64 {
         if let Some(oldest) = live.keys().next().cloned() {
             live.remove(&oldest);
+            cancels.remove(&oldest);
         } else {
             break;
         }
@@ -278,10 +341,19 @@ pub(crate) fn update_running_context(id: &str, body: &Value) {
 
 /// 请求结束：从进行中列表移除并写入 JSONL。
 pub fn finish_request(entry: &RequestLogEntry) {
+    // 网关按响应头记了成功的流：这里拿到最终结果，半途断流补记 Key 失败（#3563）。
+    crate::gateway::pipeline::settle_stream(
+        &entry.id,
+        entry.success,
+        entry.stream_outcome.as_deref(),
+    );
     let recorded = live_requests()
         .lock()
         .ok()
         .and_then(|mut live| live.remove(&entry.id));
+    if let Ok(mut cancels) = live_cancels().lock() {
+        cancels.remove(&entry.id);
+    }
     let logged = recorded.and_then(|recorded| {
         if recorded.context_summary.is_none() && recorded.route.is_none() {
             return None;
@@ -442,10 +514,21 @@ pub fn append_request_log(entry: &RequestLogEntry) -> std::io::Result<()> {
 pub fn append_request_log_at(path: &Path, entry: &RequestLogEntry) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
 
-    let mut line = serde_json::to_vec(entry)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    line.push(b'\n');
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PhysicalEntry<'a> {
+        #[serde(flatten)]
+        entry: &'a RequestLogEntry,
+        appended_at_ms: u64,
+    }
     let _guard = lock_request_log()?;
+    // 完成时间取在锁外；只有这里的时间才能界定被轮转的物理前缀。
+    let mut line = serde_json::to_vec(&PhysicalEntry {
+        entry,
+        appended_at_ms: crate::launcher::current_time_ms(),
+    })
+    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    line.push(b'\n');
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -811,15 +894,15 @@ pub(crate) fn final_response_usage(value: &Value) -> Option<FinalResponseUsage> 
         || response
             .get("incomplete_details")
             .is_some_and(|details| !details.is_null())
+        || response.get("usage").is_none()
     {
         return None;
     }
-    let usage = response.get("usage")?;
-    let parsed = usage_from_responses_usage(usage)?;
+    let parsed = usage_from_response_json(value)?;
     let response_id = response
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic()))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic()))
         .map(str::to_owned);
     (parsed.cached_tokens <= parsed.input_tokens
         && parsed.reasoning_tokens <= parsed.output_tokens
@@ -862,43 +945,72 @@ pub(crate) fn converted_final_response_usage(
     })
 }
 
-/// 从非流式 Responses JSON（或 `response.completed` 的 data）里提取 usage。
+/// 从非流式 Responses JSON（或 `response.completed` 的 data）里提取 usage 与实际 service_tier（#3065）。
 pub fn usage_from_response_json(value: &Value) -> Option<RequestUsage> {
-    let usage = value
-        .get("response")
+    let response_obj = value.get("response");
+    let usage = response_obj
         .and_then(|response| response.get("usage"))
         .or_else(|| value.get("usage"))?;
-    usage_from_responses_usage(usage)
+    let mut parsed = usage_from_responses_usage(usage)?;
+    let tier = response_obj
+        .and_then(|response| response.get("service_tier"))
+        .or_else(|| value.get("service_tier"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if tier.is_some() {
+        parsed.service_tier = tier;
+    }
+    Some(parsed)
 }
 
 /// Responses / Anthropic 形状的 usage 对象（input_tokens / output_tokens）。
 fn usage_from_responses_usage(usage: &Value) -> Option<RequestUsage> {
     let input_tokens = usage.get("input_tokens").and_then(Value::as_u64)?;
     let output_tokens = usage.get("output_tokens").and_then(Value::as_u64)?;
-    let cached_tokens = usage
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(Value::as_u64)
-        .or_else(|| usage.get("cache_read_input_tokens").and_then(Value::as_u64));
+    // Anthropic 形状：`input_tokens` 只是不含缓存的普通输入，总输入要加
+    // 缓存读取和缓存写入；Responses 形状：`input_tokens` 已含缓存命中，
+    // 不能重复累加（#3380）。
+    let cache_read = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
+    let cache_creation = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64);
+    let cached_tokens = cache_read.or_else(|| {
+        usage
+            .pointer("/input_tokens_details/cached_tokens")
+            .and_then(Value::as_u64)
+    });
     let reasoning_tokens = usage
         .pointer("/output_tokens_details/reasoning_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
     Some(RequestUsage {
-        input_tokens,
+        input_tokens: input_tokens + cache_read.unwrap_or(0) + cache_creation.unwrap_or(0),
         output_tokens,
         cached_tokens: cached_tokens.unwrap_or(0),
         cached_tokens_known: cached_tokens.is_some(),
         reasoning_tokens,
+        service_tier: None,
     })
 }
 
-/// 从任意响应 JSON 里尽力提取 usage（含 chat completions 的 prompt/completion 字段）。
+/// 从任意响应 JSON 里尽力提取 usage（含 chat completions 的 prompt/completion 字段与 service_tier）。
 pub fn usage_from_body_bytes(body: &[u8]) -> Option<RequestUsage> {
     let value: Value = serde_json::from_slice(body).ok()?;
     if let Some(usage) = usage_from_response_json(&value) {
         return Some(usage);
     }
-    usage_from_usage_value(value.get("usage")?)
+    let mut parsed = usage_from_usage_value(value.get("usage")?)?;
+    if parsed.service_tier.is_none() {
+        parsed.service_tier = value
+            .get("service_tier")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    Some(parsed)
 }
 
 /// 从单个 usage 对象里提取用量：Responses / Anthropic 的 input/output 字段与
@@ -933,6 +1045,7 @@ pub fn usage_from_usage_value(usage: &Value) -> Option<RequestUsage> {
         cached_tokens: cached_tokens.unwrap_or(0),
         cached_tokens_known: cached_tokens.is_some(),
         reasoning_tokens,
+        service_tier: None,
     })
 }
 
@@ -1000,6 +1113,7 @@ mod tests {
                 cached_tokens: 900,
                 cached_tokens_known: true,
                 reasoning_tokens: 50,
+                service_tier: None,
             }),
             cache_hit_ratio: None,
             final_response_evidence: None,
@@ -1032,6 +1146,44 @@ mod tests {
     }
 
     #[test]
+    fn usage_from_responses_usage_anthropic_adds_cache_read_and_write() {
+        // Anthropic 形状：input_tokens 不含缓存，总输入 = input + cache_read + cache_creation。
+        let usage = usage_from_usage_value(&json!({
+            "input_tokens": 2,
+            "output_tokens": 109,
+            "cache_read_input_tokens": 579209,
+            "cache_creation_input_tokens": 1234
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, 2 + 579209 + 1234);
+        assert_eq!(usage.cached_tokens, 579209);
+        assert!(usage.cached_tokens_known);
+        // 只有 cache_read 时也要加上。
+        let usage = usage_from_usage_value(&json!({
+            "input_tokens": 2,
+            "output_tokens": 109,
+            "cache_read_input_tokens": 579209
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, 579211);
+        assert_eq!(usage.cached_tokens, 579209);
+    }
+
+    #[test]
+    fn usage_from_responses_usage_responses_keeps_input_untouched() {
+        // Responses 形状：input_tokens 已含缓存命中，不能重复累加。
+        let usage = usage_from_usage_value(&json!({
+            "input_tokens": 100,
+            "output_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 88}
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.cached_tokens, 88);
+        assert!(usage.cached_tokens_known);
+    }
+
+    #[test]
     fn final_response_usage_requires_explicit_complete_counts_and_success() {
         let complete = json!({"status":"completed","usage":{
             "input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":0}
@@ -1040,11 +1192,12 @@ mod tests {
             final_response_usage(&complete).unwrap().usage.cached_tokens,
             0
         );
+        let long = "response".repeat(96);
         for (id, expected) in [
             ("resp_ok", Some("resp_ok")),
             ("", None),
             ("two words", None),
-            (&"x".repeat(257), None),
+            (long.as_str(), Some(long.as_str())),
         ] {
             let mut response = complete.clone();
             response["id"] = json!(id);
@@ -1152,6 +1305,29 @@ mod tests {
         trace.bind_upstream_model(&json!({}));
         assert!(!trace.upstream_model_bound);
         assert!(trace.upstream_model.is_empty());
+    }
+
+    #[test]
+    fn appending_records_physical_time_without_reordering_completion_times() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("request-log.jsonl");
+        let before = crate::launcher::current_time_ms();
+        for completed in [200, 100] {
+            let mut row = entry(&completed.to_string());
+            row.timestamp_ms = completed;
+            append_request_log_at(&path, &row).unwrap();
+        }
+        let after = crate::launcher::current_time_ms();
+        let rows: Vec<Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["timestampMs"], 200);
+        assert_eq!(rows[1]["timestampMs"], 100);
+        let first = rows[0]["appendedAtMs"].as_u64().unwrap();
+        let last = rows[1]["appendedAtMs"].as_u64().unwrap();
+        assert!(before <= first && first <= last && last <= after);
     }
 
     #[test]
@@ -1905,5 +2081,57 @@ mod tests {
         assert_eq!(usage.output_tokens, 5);
         assert_eq!(usage.cached_tokens, 4);
         assert!(usage_from_body_bytes(b"not-json").is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_live_request_wakes_wait_cancelled_and_cleans_up_on_finish() {
+        let _guard = request_log_test_guard();
+        let entry = RequestLogEntry {
+            id: "live-cancel-test-1".to_string(),
+            timestamp_ms: 1,
+            started_at_ms: 1,
+            duration_ms: 0,
+            method: "POST".to_string(),
+            path: "/v1/responses".to_string(),
+            status_code: 0,
+            success: false,
+            stream: true,
+            model: "gpt-5".to_string(),
+            thread_id: None,
+            upstream_model: "gpt-5".to_string(),
+            relay_id: "r1".to_string(),
+            relay_name: "Relay".to_string(),
+            wire_api: "Responses".to_string(),
+            attempts: 1,
+            auto_retries: 0,
+            retry_reasons: Vec::new(),
+            attempt_details: Vec::new(),
+            first_token_ms: None,
+            upstream_started_at_ms: None,
+            usage: None,
+            estimated_output_tokens: None,
+            error: None,
+            phase: Some("waiting".to_string()),
+            state: Some("running".to_string()),
+            agent: None,
+            route: None,
+            context_summary: None,
+            final_response_evidence: None,
+            final_response_id: None,
+            cache_hit_ratio: None,
+            stream_outcome: None,
+        };
+        start_request(&entry);
+        let waiter = tokio::spawn(async move {
+            wait_cancelled(Some("live-cancel-test-1")).await;
+        });
+        assert!(cancel_live_request("live-cancel-test-1"));
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("wait_cancelled should wake promptly")
+            .unwrap();
+        assert!(!cancel_live_request("missing-id"));
+        finish_request(&entry);
+        assert!(!cancel_live_request("live-cancel-test-1"));
     }
 }

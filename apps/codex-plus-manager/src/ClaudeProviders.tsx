@@ -9,7 +9,7 @@ import type { PoolProviderDialogState } from "./CodexPoolEditHost";
 import { AgentModelPicker } from "./GatewayAgents";
 import { Menu, MenuItem, MenuSeparator } from "./ManagementPages";
 import { TopbarActions } from "./TopbarActions";
-import { ProviderAdder } from "./GatewayProviders";
+import { poolProviderDeleteConfirmMessage, ProviderAdder } from "./GatewayProviders";
 import { publishGatewayPayload, useGatewayPayload } from "./gateway-store";
 import { Avatar, MemberStatusLabel, Switch, makeRun, type Notify, type Run } from "./gateway-ui";
 import { ProviderRowReadings, providerRowSubtitle } from "./ProviderRowReadings";
@@ -27,6 +27,7 @@ import {
   type GatewayAgentId,
   type GatewayPoolEntry,
   type GroupMode,
+  groupsForAgent,
 } from "./gateway-model";
 import { t, tf } from "./i18n";
 import { entriesForPage } from "./provider-owner";
@@ -102,7 +103,7 @@ export function ClaudeProviders({
     setPoolDialog(next);
   };
   const removePoolProvider = async (entry: GatewayPoolEntry) => {
-    const ok = await appConfirm(tf("从本地服务删除「{0}」？直连模式里的供应商不受影响。", [maskAccountName(entry.name)]), {
+    const ok = await appConfirm(poolProviderDeleteConfirmMessage(payload, entry), {
       title: t("删除供应商"),
       confirmText: t("删除"),
       danger: true,
@@ -117,7 +118,7 @@ export function ClaudeProviders({
   const [showOtherAgents, setShowOtherAgents] = useShowOtherAgents("claude");
   const pool = entriesForPage(allPool, "claude", showOtherAgents);
   // 能用的模型组：有成员的。
-  const groups = (payload?.groups ?? []).filter((group) => group.members.length > 0);
+  const groups = groupsForAgent(payload, agentId).filter((group) => group.members.length > 0);
   const pendingCount = pendingImports(payload).filter((item) => CLAUDE_IMPORT_SOURCES.has(item.source)).length;
 
   const claudeCode = isCode ? payload?.agents.find((item) => item.agent === "claude") : undefined;
@@ -236,7 +237,7 @@ export function ClaudeProviders({
         <Switch
           label={tf("启用模型组 {0}", [group.name])}
           on={!group.disabled}
-          onToggle={() => void run(`group:${group.id}`, "set_gateway_group_enabled", { id: group.id, enabled: Boolean(group.disabled) }, t("保存组"), true)}
+          onToggle={() => void run(`group:${group.id}`, "set_gateway_group_enabled", { id: group.id, enabled: Boolean(group.disabled), agent: agentId }, t("保存组"), true)}
           pending={busy === `group:${group.id}`}
         />
         <Menu label={t("模型组操作")}>
@@ -285,6 +286,9 @@ export function ClaudeProviders({
       toggle(entry.id, !on);
     };
 
+    const hasHealthIssue = (payload?.health.keys ?? []).some((key) => key.relayId === entry.id && key.state !== "ok")
+      || (payload?.health.providers ?? []).some((item) => item.relayId === entry.id && item.breakerOpen);
+
     return (
       <CxRow
         badges={(
@@ -292,10 +296,11 @@ export function ClaudeProviders({
             {!enabled ? <CxBadge>{t("已停用")}</CxBadge> : null}
             {folded ? <CxBadge>{t("仅聚合")}</CxBadge> : null}
             <OwnerBadge entry={entry} page="claude" />
-            {status && (status.state !== "idle" || status.text.includes("冷却中")) ? <CxBadge tone={status.state === "busy" ? "ok" : "warn"}><MemberStatusLabel status={status} /></CxBadge> : null}
+            {status && (status.state !== "idle" || hasHealthIssue) ? <CxBadge tone={status.state === "busy" ? "ok" : status.state === "answered" ? "neutral" : "warn"}><MemberStatusLabel status={status} /></CxBadge> : null}
           </>
         )}
-        detail={<>{providerRowSubtitle(entry, payload)}<ProviderRowReadings entry={entry} /></>}
+        aside={<ProviderRowReadings entry={entry} />}
+        detail={providerRowSubtitle(entry, payload)}
         icon={<Avatar baseUrl={entry.baseUrl} name={entry.name} size="sm" />}
         key={entry.id}
         muted={muted}
@@ -303,6 +308,17 @@ export function ClaudeProviders({
         title={maskAccountName(entry.name)}
         {...sortProps}
       >
+        {hasHealthIssue ? (
+          <button
+            className="cx-secondary"
+            disabled={busy !== null}
+            onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}
+            title={t("重置 Key 状态")}
+            type="button"
+          >
+            {t("重置")}
+          </button>
+        ) : null}
         {folded ? null : mode === "direct" ? (
           codeDirect ? (
             <CxBadge tone="ok">{t("使用中")}</CxBadge>
@@ -334,6 +350,11 @@ export function ClaudeProviders({
               {hasCredentialSettings(entry) ? (
                 <MenuItem onClick={() => { setCredentialsUsed(true); setCredentialsId(entry.id); }}>{credentialMenuLabel(entry)}</MenuItem>
               ) : null}
+              {hasHealthIssue ? (
+                <MenuItem onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}>
+                  {t("重置 Key 状态")}
+                </MenuItem>
+              ) : null}
               <MenuItem
                 disabled={!enabled}
                 onClick={() => openPoolDialog({ kind: "test", id: entry.id })}
@@ -355,6 +376,11 @@ export function ClaudeProviders({
               </MenuItem>
               {hasCredentialSettings(entry) ? (
                 <MenuItem onClick={() => { setCredentialsUsed(true); setCredentialsId(entry.id); }}>{credentialMenuLabel(entry)}</MenuItem>
+              ) : null}
+              {hasHealthIssue ? (
+                <MenuItem onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}>
+                  {t("重置 Key 状态")}
+                </MenuItem>
               ) : null}
               <MenuItem
                 disabled={!enabled}
@@ -394,6 +420,7 @@ export function ClaudeProviders({
           <>
             {claudeCode ? (
               <ConnectionModeSwitch
+                actualMode={codeMode}
                 aggregateTitle={t("Claude Code 改走 Codex++ 本地服务，用下面打开的全部供应商；新开的会话生效")}
                 connecting={busy === "code:aggregate" || busy === "disable:claude"}
                 directTitle={mode === "aggregate"
@@ -429,6 +456,9 @@ export function ClaudeProviders({
         title={t("供应商")}
       >
         <div className="gw-pool-lists">
+          {isCode && codeMode === "aggregate" && mode === "direct" ? (
+            <CxBanner title={t("当前仍处于聚合模式，点击下方某家「使用」即可切回直连")} tone="info" />
+          ) : null}
           <CxCard>
             {!payload ? (
               <CxLoading label={t("正在读取供应商…")} />
@@ -438,7 +468,10 @@ export function ClaudeProviders({
                 <button className="cx-secondary" onClick={() => setAdding("import")} type="button"><Download />{t("从 CC Switch / ClaudeMom / Magpie 导入")}</button>
               </CxEmpty>
             ) : !pool.length ? (
-              <CxEmpty detail={t("其他 Agent 的供应商已隐藏；勾上「显示其他 Agent 的供应商」就能看到。")} title={t("这里没有 Claude 自己的供应商")} />
+              <CxEmpty detail={t("其他 Agent 的供应商已隐藏；可以一键显示，或直接添加新的供应商。")} title={t("这里没有 Claude 自己的供应商")}>
+                <button className="cx-secondary" onClick={() => setShowOtherAgents(true)} type="button">{t("显示其他 Agent 的供应商")}</button>
+                <button className="cx-primary" onClick={() => setAdding("catalog")} type="button"><Plus />{t("添加供应商")}</button>
+              </CxEmpty>
             ) : !primaryPool.length ? (
               <CxEmpty
                 detail={t("仅支持聚合模式的供应商需经本地服务转发或转换协议，切到「聚合」后即可启用。")}

@@ -1261,6 +1261,7 @@ pub struct LogRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogsPayload {
     pub path: String,
     pub text: String,
@@ -4251,6 +4252,14 @@ fn restart_codex_plus_blocking(request: LaunchRequest) -> CommandResult<Value> {
         Ok(shutdown) => shutdown,
         Err(error) => {
             let message = restart_stop_failure_message(&error);
+            if matches!(error, RestartStopError::Runtime(_)) {
+                let _ = save_requested_launch_status(
+                    &request,
+                    "failed",
+                    &message,
+                    current_timestamp_ms(),
+                );
+            }
             let _ = codex_plus_core::diagnostic_log::append_diagnostic_log(
                 "manager.restart_stop_failed",
                 json!({"debug_port": request.debug_port, "message": message}),
@@ -5651,6 +5660,11 @@ fn spawn_weixin_connect(
     drop(runtime);
     let status = weixin_status();
     if let Ok(mut current) = status.lock() {
+        if !current.account_id.is_empty() && current.account_id != config.account_id {
+            current.processed_messages = 0;
+            current.failed_messages = 0;
+            current.recent_failures.clear();
+        }
         current.state = "starting".to_string();
         current.message = "正在启动微信连接...".to_string();
         current.account_id = config.account_id.clone();
@@ -5906,9 +5920,7 @@ pub fn save_settings(
             if shared(&previous) != shared(&settings) {
                 crate::gateway_commands::refresh_after_codex_profiles_changed();
             }
-            if !settings.usage_history_enabled {
-                codex_plus_launcher::clear_usage_history();
-            }
+            codex_plus_launcher::sync_usage_history_capture();
             if let Ok(runtime) = weixin_runtime().lock()
                 && let Some(runtime) = runtime.as_ref()
             {
@@ -5941,7 +5953,7 @@ pub fn save_settings(
                 &previous.codex_app_dream_skin_theme_config,
             );
             failed(
-                &format!("保存设置失败：{error}"),
+                &format!("保存设置失败：{error:#}"),
                 fallback_settings_payload(),
             )
         }
@@ -8561,6 +8573,18 @@ pub async fn refresh_script_market(force: Option<bool>) -> CommandResult<ScriptM
 }
 
 #[tauri::command]
+pub async fn list_native_installed_plugins() -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        codex_plus_core::plugin_market::native_installed_plugins(
+            &codex_plus_core::codex_home::default_codex_home_dir(),
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn refresh_plugin_market(source: String, refresh: bool) -> Value {
     match codex_plus_core::plugin_market::list_plugins(
         &codex_plus_core::codex_home::default_codex_home_dir(),
@@ -10291,14 +10315,7 @@ fn current_skills_payload(manager: &codex_plus_core::skills::SkillsManager) -> S
 }
 
 pub(crate) fn default_skills_manager() -> codex_plus_core::skills::SkillsManager {
-    let manager = codex_plus_core::skills::SkillsManager::new(
-        codex_plus_core::paths::default_skills_source_dir(),
-        codex_plus_core::paths::default_skill_backups_dir(),
-        codex_plus_core::paths::default_skills_state_path(),
-        codex_plus_core::codex_home::default_codex_home_dir(),
-    )
-    // Claude Code 与 Grok 都按 `<dir>/<id>/SKILL.md` 读 Skill，可以同一份源软链过去。
-    .with_agent_dirs(vec![
+    let mut agent_dirs = vec![
         (
             "claude".to_string(),
             codex_plus_core::tools::default_claude_home_dir().join("skills"),
@@ -10307,7 +10324,42 @@ pub(crate) fn default_skills_manager() -> codex_plus_core::skills::SkillsManager
             "grok".to_string(),
             codex_plus_core::grok_config::default_grok_home_dir().join("skills"),
         ),
-    ]);
+    ];
+    // 扩展支持更多已安装 Agent 的 Skills 目录（#2983）：DeepSeek Harness / OpenCode / Cursor / Windsurf。
+    if let Some(base) = codex_plus_core::user_dirs::BaseDirs::new() {
+        let home = base.home_dir();
+        let candidates = [
+            ("dsh", home.join(".dsh"), home.join(".dsh").join("skills")),
+            (
+                "opencode",
+                home.join(".config").join("opencode"),
+                home.join(".config").join("opencode").join("skills"),
+            ),
+            (
+                "cursor",
+                home.join(".cursor"),
+                home.join(".cursor").join("skills"),
+            ),
+            (
+                "windsurf",
+                home.join(".codeium").join("windsurf"),
+                home.join(".codeium").join("windsurf").join("skills"),
+            ),
+        ];
+        for (id, root, skills_dir) in candidates {
+            if root.is_dir() {
+                agent_dirs.push((id.to_string(), skills_dir));
+            }
+        }
+    }
+    let manager = codex_plus_core::skills::SkillsManager::new(
+        codex_plus_core::paths::default_skills_source_dir(),
+        codex_plus_core::paths::default_skill_backups_dir(),
+        codex_plus_core::paths::default_skills_state_path(),
+        codex_plus_core::codex_home::default_codex_home_dir(),
+    )
+    // 多个 Agent 均按 `<dir>/<id>/SKILL.md` 读 Skill，同一份源软链过去。
+    .with_agent_dirs(agent_dirs);
     let shared = std::env::var_os("CODEX_PLUS_SHARED_SKILLS_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -10333,6 +10385,10 @@ pub async fn set_skill_enabled_for(
         let name = match agent.as_str() {
             "claude" => "Claude Code",
             "grok" => "Grok",
+            "dsh" => "DeepSeek Harness",
+            "opencode" => "OpenCode",
+            "cursor" => "Cursor",
+            "windsurf" => "Windsurf",
             _ => "Codex",
         };
         let result = manager.set_enabled_for(agent.trim(), id.trim(), enabled);
@@ -11047,6 +11103,77 @@ pub fn clear_request_logs() -> CommandResult<Value> {
     }
 }
 
+/// 在文件管理器里显示日志文件（#3567）：`request` 是请求日志，`diagnostic` 是诊断日志（codex-plus.log）。
+/// 报问题时要附日志片段，用户常常不知道文件在哪。
+#[tauri::command]
+pub fn reveal_log_file(kind: String) -> CommandResult<Value> {
+    let path = match kind.as_str() {
+        "request" => codex_plus_core::request_log::request_log_path(),
+        "diagnostic" => codex_plus_core::diagnostic_log::diagnostic_log_path(),
+        _ => return failed("未知的日志类型。", json!({ "kind": kind })),
+    };
+    let result = (|| -> anyhow::Result<()> {
+        // 文件还没写过时打开所在目录。
+        let target = if path.exists() {
+            path.clone()
+        } else {
+            path.parent()
+                .filter(|dir| dir.exists())
+                .map(std::path::Path::to_path_buf)
+                .ok_or_else(|| anyhow::anyhow!("{} 还不存在", path.display()))?
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = std::process::Command::new("open");
+            if target.is_file() {
+                command.arg("-R");
+            }
+            command.arg(&target).status()?;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let native: std::path::PathBuf = target.components().collect();
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("explorer");
+            command.creation_flags(codex_plus_core::windows_create_no_window());
+            if native.is_file() {
+                command.arg("/select,");
+            }
+            command.arg(native).status()?;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let dir = if target.is_file() {
+                target.parent().unwrap_or(&target)
+            } else {
+                &target
+            };
+            std::process::Command::new("xdg-open").arg(dir).status()?;
+        }
+        Ok(())
+    })();
+    let payload = json!({ "kind": kind, "path": path.display().to_string() });
+    match result {
+        Ok(()) => ok("已在文件管理器中显示。", payload),
+        Err(error) => failed(&format!("打开日志位置失败：{error}"), payload),
+    }
+}
+
+#[tauri::command]
+pub fn cancel_request_log_live(id: String) -> CommandResult<Value> {
+    if codex_plus_core::request_log::cancel_live_request(&id) {
+        ok(
+            "已发送取消信号，正在中断上游请求。",
+            json!({ "id": id, "cancelled": true }),
+        )
+    } else {
+        failed(
+            "该请求已结束或不存在。",
+            json!({ "id": id, "cancelled": false }),
+        )
+    }
+}
+
 #[tauri::command]
 pub fn set_relay_proxy(profile_id: String, proxy_url: String) -> CommandResult<Value> {
     match codex_plus_core::relay_proxy::set_proxy_for_profile(&profile_id, &proxy_url) {
@@ -11372,6 +11499,7 @@ pub fn set_settings_path(path: String) -> CommandResult<SettingsPayload> {
             fallback_settings_payload(),
         );
     }
+    codex_plus_launcher::sync_usage_history_capture();
     settings_payload(
         "配置文件路径已更新；重新打开管理器后所有组件都会使用新路径。",
         "路径更新后重新读取失败",
@@ -11475,6 +11603,7 @@ pub fn reset_settings_path() -> CommandResult<SettingsPayload> {
             fallback_settings_payload(),
         );
     }
+    codex_plus_launcher::sync_usage_history_capture();
     settings_payload("已恢复默认配置文件路径。", "恢复默认路径后重新读取失败")
 }
 
@@ -11482,7 +11611,10 @@ pub fn reset_settings_path() -> CommandResult<SettingsPayload> {
 pub fn reset_settings() -> CommandResult<SettingsPayload> {
     let settings = BackendSettings::default();
     match SettingsStore::default().save(&settings) {
-        Ok(()) => settings_payload("设置已重置为默认值。", "设置重置后重新读取失败"),
+        Ok(()) => {
+            codex_plus_launcher::sync_usage_history_capture();
+            settings_payload("设置已重置为默认值。", "设置重置后重新读取失败")
+        }
         Err(error) => failed(
             &format!("重置设置失败：{error}"),
             SettingsPayload {
@@ -13829,6 +13961,54 @@ fn default_helper_port() -> u16 {
     57321
 }
 
+/// 查询主 Codex 窗口「锁定完全访问权限」（机器级 requirements.toml）状态（#3448）。
+#[tauri::command]
+pub fn get_full_access_lock_status()
+-> CommandResult<codex_plus_core::requirements_lock::RequirementsLockStatus> {
+    let path = codex_plus_core::requirements_lock::default_requirements_path();
+    let state_dir = codex_plus_core::paths::default_app_state_dir();
+    let status = codex_plus_core::requirements_lock::status_at(&path, &state_dir);
+    CommandResult {
+        status: "ok".to_string(),
+        message: "已读取权限锁定状态".to_string(),
+        payload: status,
+    }
+}
+
+/// 开启或关闭主 Codex 窗口「锁定完全访问权限」（机器级 requirements.toml，#3448）。
+#[tauri::command]
+pub fn set_full_access_lock(
+    enabled: bool,
+) -> CommandResult<codex_plus_core::requirements_lock::RequirementsLockStatus> {
+    let path = codex_plus_core::requirements_lock::default_requirements_path();
+    let state_dir = codex_plus_core::paths::default_app_state_dir();
+    let result = if enabled {
+        codex_plus_core::requirements_lock::enable_at(&path, &state_dir)
+    } else {
+        codex_plus_core::requirements_lock::disable_at(&path, &state_dir)
+    };
+    match result {
+        Ok(status) => CommandResult {
+            status: "ok".to_string(),
+            message: if enabled {
+                "已写入机器级 requirements.toml 锁定完全访问权限，重启 Codex 后生效。"
+            } else {
+                "已解除完全访问权限锁定并还原策略文件，重启 Codex 后生效。"
+            }
+            .to_string(),
+            payload: status,
+        },
+        Err(error) => {
+            let status = codex_plus_core::requirements_lock::status_at(&path, &state_dir);
+            CommandResult {
+                status: "failed".to_string(),
+                message: error.to_string(),
+                payload: status,
+            }
+        }
+    }
+}
+
 fn default_log_lines() -> usize {
     200
 }
@@ -15325,6 +15505,11 @@ base_url = "https://example.invalid/v1"
                 default_relay_id: String::new(),
                 sync_default_member_login: false,
                 auto_review_relay_id: String::new(),
+                memory_relay_id: String::new(),
+                memory_extract_model: String::new(),
+                memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };
@@ -15362,6 +15547,11 @@ base_url = "https://example.invalid/v1"
                 default_relay_id: String::new(),
                 sync_default_member_login: false,
                 auto_review_relay_id: String::new(),
+                memory_relay_id: String::new(),
+                memory_extract_model: String::new(),
+                memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };
@@ -15421,6 +15611,11 @@ base_url = "https://example.invalid/v1"
                 default_relay_id: String::new(),
                 sync_default_member_login: false,
                 auto_review_relay_id: String::new(),
+                memory_relay_id: String::new(),
+                memory_extract_model: String::new(),
+                memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };

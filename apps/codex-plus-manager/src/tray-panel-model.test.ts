@@ -231,7 +231,7 @@ test("「点击托盘图标弹出快捷面板」从网关设置移到整体设�
   const start = app.indexOf("function GlobalSettingsScreen(");
   const globalSettings = app.slice(start, app.indexOf("\nfunction ", start + 10));
   assert.match(globalSettings, /点击托盘图标弹出快捷面板/);
-  assert.match(globalSettings, /useBackendToggle\("tray_panel_enabled", "set_tray_panel_enabled"\)/);
+  assert.match(globalSettings, /useBackendToggle\("tray_panel_enabled", "set_tray_panel_enabled", true\)/);
   const lib = read("../src-tauri/src/lib.rs");
   assert.match(lib, /tray_panel::tray_panel_enabled,/);
   assert.match(lib, /tray_panel::set_tray_panel_enabled,/);
