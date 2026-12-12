@@ -413,21 +413,15 @@ async fn gateway_end_to_end() {
         "网关模式不写直连模式的 settings.json"
     );
 
-    // 首次扫描必须实际投影到隔离的 Claude 配置，不能只验证请求转发。
+    // 启动 helper 只建立扫描基线；接入配置由保存后的显式刷新写进隔离目录。
+    assert_eq!(
+        codex_plus_core::gateway::apply::refresh_enabled(&context).unwrap(),
+        1
+    );
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(claude_home.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(config["env"]["ANTHROPIC_AUTH_TOKEN"], token);
     codex_plus_core::resident_helper::ensure_resident_helper(port).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let config = std::fs::read(claude_home.join("settings.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-            if config.is_some_and(|config| config["env"]["ANTHROPIC_AUTH_TOKEN"] == token) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("helper 应将测试绑定写入临时 Claude 配置目录");
 
     let (status, text) = post(port, "/gw/claude/v1/messages", token, &claude_request(true)).await;
     assert_eq!(status, 200, "{text}");
