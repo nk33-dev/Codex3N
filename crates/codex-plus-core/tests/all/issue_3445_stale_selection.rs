@@ -31,6 +31,7 @@ fn provider(id: &str, models: &str) -> GatewayProvider {
         models_checked_at_ms: 0,
         newapi_access: None,
         upstream_meta: Default::default(),
+        compaction: None,
         auto_compact: Default::default(),
         subscription_policy: None,
         upstream_reasoning: None,

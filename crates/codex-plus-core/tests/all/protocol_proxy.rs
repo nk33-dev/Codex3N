@@ -10312,6 +10312,7 @@ async fn copilot_claude_desktop_anthropic_request_e2e_over_real_http() {
         subscription_policy: None,
         upstream_meta: Default::default(),
         upstream_reasoning: None,
+        compaction: None,
         auto_compact: Default::default(),
         relay: RelayProfile {
             id: "copilot-e2e-3408".into(),
@@ -10649,6 +10650,7 @@ async fn foreign_compaction_checkpoint_generates_handoff_and_caches_per_scope() 
         subscription_policy: None,
         upstream_meta: Default::default(),
         upstream_reasoning: None,
+        compaction: None,
         auto_compact: Default::default(),
         relay: RelayProfile {
             id: id.into(),
