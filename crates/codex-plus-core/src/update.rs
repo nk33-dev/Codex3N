@@ -1685,6 +1685,8 @@ mod tests {
             body: String::new(),
             asset_name: Some("CodexPlusPlus-9.9.9-windows-x64-setup.exe".to_string()),
             asset_url: Some(format!("http://{address}/installer.exe")),
+            asset_sha256: None,
+            sha256sums_url: None,
         };
         let directory = tempfile::tempdir().unwrap();
         let (written_path, downloaded, total) =
