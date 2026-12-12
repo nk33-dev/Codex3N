@@ -88,7 +88,13 @@ async fn assert_completed_without_eof(wire: UpstreamWireApi, prefix: &[u8], chun
             .any(|row| row.id == id)
     );
     let usage = usage.expect("完成前的用量必须保留");
-    assert_eq!(usage.input_tokens, 12);
+    // Anthropic 单列缓存命中；代理的输入总量应把这 4 个 token 算进去。
+    let input_tokens = if wire == UpstreamWireApi::AnthropicMessages {
+        16
+    } else {
+        12
+    };
+    assert_eq!(usage.input_tokens, input_tokens);
     assert_eq!(usage.output_tokens, 3);
     assert_eq!(usage.cached_tokens, 4);
     let output = String::from_utf8(sink.0).unwrap();

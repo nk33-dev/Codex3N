@@ -3206,7 +3206,7 @@ fn injection_script_guards_temporary_new_thread_ids_before_delete() {
     assert!(script.contains("onActivate: ({ row, button, event }) => openDeleteConfirmForRow(row, button, sessionRefFromRow(row), event)"));
     assert!(script.contains("return deleteUncreatedSession(row, button);"));
     assert!(script.contains("function uncreatedSessionActionFromRow(row)"));
-    assert!(script.contains("attributeFilter: [\"data-app-action-sidebar-thread-id\", \"data-app-action-sidebar-thread-host-id\", \"href\"]"));
+    assert!(script.contains("attributeFilter: [\"data-app-action-sidebar-thread-id\", \"data-app-action-sidebar-thread-host-id\", \"href\", \"data-above-composer-conversation-id\"]"));
 
     let cases = run_session_ref_contract_harness();
     assert_eq!(
