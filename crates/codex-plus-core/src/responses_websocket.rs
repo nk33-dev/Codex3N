@@ -198,9 +198,10 @@ pub(crate) async fn prepare(
     relay_id: &str,
     mut builder: reqwest::RequestBuilder,
     body: Value,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
     official_account_scope: Option<&str>,
 ) -> anyhow::Result<PreparedUpstream> {
+    let timeout = timeout.into();
     for (name, value) in crate::extension_gateway::extension_headers() {
         builder = builder.header(name, value);
     }
@@ -268,9 +269,12 @@ pub(crate) async fn prepare(
                 value.parse()?,
             );
         }
-        let response = tokio::time::timeout(timeout, client.execute(request))
-            .await
-            .context("WS 上游握手超时")??;
+        let response = match timeout {
+            Some(limit) => tokio::time::timeout(limit, client.execute(request))
+                .await
+                .context("WS 上游握手超时")??,
+            None => client.execute(request).await?,
+        };
         if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
             return Ok(PreparedUpstream::Rejected(response));
         }
@@ -662,11 +666,30 @@ async fn open_request(
             opencode_session: headers.opencode.as_deref(), client_identity: &headers.identity };
         let body_text = body.to_string();
         let result = match &opener {
-            crate::launcher::ProxyOpener::Legacy => crate::protocol_proxy::open_responses_proxy_request_for_path_with_session_headers_and_live_id(
-                &body_text, headers.user_agent.as_deref(), &path, headers.beta.as_deref(), session, Some(&log.entry.id)).await.map(|r| (r, None)),
+            crate::launcher::ProxyOpener::Legacy => Box::pin(
+                crate::protocol_proxy::open_responses_proxy_request_for_path_with_session_headers_and_live_id(
+                    &body_text,
+                    headers.user_agent.as_deref(),
+                    &path,
+                    headers.beta.as_deref(),
+                    session,
+                    Some(&log.entry.id),
+                ),
+            )
+            .await
+            .map(|r| (r, None)),
             crate::launcher::ProxyOpener::Gateway(agent) => {
                 log.set_agent(agent);
-                crate::gateway::server::open_responses_for_agent(agent, &path, &body_text, headers.user_agent.as_deref(), session, Some(&log.entry.id), None).await
+                Box::pin(crate::gateway::server::open_responses_for_agent(
+                    agent,
+                    &path,
+                    &body_text,
+                    headers.user_agent.as_deref(),
+                    session,
+                    Some(&log.entry.id),
+                    None,
+                ))
+                .await
             }
         };
         let (mut upstream, slot) = match result {
@@ -709,6 +732,19 @@ async fn open_request(
         response.filter = crate::extension_gateway::ResponseFilter::start(&path, Some(&body)).await;
         Ok(Opened { lane, response })
     })).await
+}
+
+/// 网关准备链会内联协议代理与 Web Search 编排，整条 future 在 debug 构建下
+/// 超过默认 worker 线程的 2 MiB 栈。任务入口先装箱，避免展开到栈上。
+async fn prepare_request(
+    lane: String,
+    body: Value,
+    headers: ClientHeaders,
+    path: String,
+    opener: crate::launcher::ProxyOpener,
+    registry: Arc<Mutex<Registry>>,
+) -> Result<Opened, OpenFailure> {
+    Box::pin(open_request(lane, body, headers, path, opener, registry)).await
 }
 
 const HTTP_FALLBACK_MESSAGE: &str = "上游需要使用 HTTP，本连接即将关闭；请重连并改用 HTTP";
@@ -762,7 +798,12 @@ async fn forward_response_event<S: tokio::io::AsyncRead + tokio::io::AsyncWrite 
     lane: &str,
     response: &mut ActiveResponse,
     text: &str,
+    record_usage: bool,
 ) -> anyhow::Result<()> {
+    // 已看到上游计量就保存；成功回执仍需等下游写完。
+    if record_usage {
+        response.log.record_usage_json(text.as_bytes());
+    }
     let bytes = response
         .transformer
         .push_bytes(format!("data: {text}\n\n").as_bytes());
@@ -939,7 +980,7 @@ pub(crate) async fn handle(
                 lane,
                 tokio::spawn(async move {
                     let result =
-                        open_request(task_lane, body, headers, path, opener, registry).await;
+                        prepare_request(task_lane, body, headers, path, opener, registry).await;
                     let _ = sender.send(result).await;
                 }),
             );
@@ -1043,7 +1084,7 @@ pub(crate) async fn handle(
                                 let status = error_status(&event);
                                 response.log.entry.status_code = status;
                                 response.log.record_stream(Some("failed"), None, None);
-                                forward_response_event(&mut ws, &lane, &mut response, &text).await?;
+                                forward_response_event(&mut ws, &lane, &mut response, &text, false).await?;
                                 finish_response(&mut ws, &lane, &mut response).await?;
                                 record_failure(&response, status, text.as_bytes());
                             }
@@ -1064,14 +1105,14 @@ pub(crate) async fn handle(
                         });
                     }
                     if kind.ends_with(".delta") { response.log.mark_first_token_at(crate::launcher::current_time_ms()); }
-                    forward_response_event(&mut ws, &lane, response, &text).await?;
-                    if matches!(kind, "response.completed" | "response.failed" | "response.incomplete" | "error") {
+                    let terminal = matches!(kind, "response.completed" | "response.failed" | "response.incomplete" | "error");
+                    forward_response_event(&mut ws, &lane, response, &text, terminal).await?;
+                    if terminal {
                         finish_response(&mut ws, &lane, response).await?;
                         let success = kind == "response.completed" && event.pointer("/response/status").and_then(Value::as_str).is_none_or(|s| s == "completed");
                         let error = event.pointer("/response/error").unwrap_or(&event["error"]);
                         let status = error_status(&event);
                         response.log.entry.status_code = if success || kind == "response.incomplete" { 200 } else { status };
-                        response.log.record_usage_json(text.as_bytes());
                         response.log.record_stream(if success { None } else if kind == "response.incomplete" { Some("incomplete") } else { Some("failed") }, None, None);
                         if success { response.log.record_final_response(response.transformer.final_response_usage()); }
                         if success {

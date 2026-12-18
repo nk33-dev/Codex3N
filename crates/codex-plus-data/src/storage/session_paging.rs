@@ -3,6 +3,9 @@ use super::{
     table_columns,
 };
 use codex_plus_core::session_names::ThreadNameCache;
+use codex_plus_core::session_sources::{
+    SessionSourceGroupSummary, SessionSourceRule, resolve_session_source_group,
+};
 use rusqlite::{Connection, OpenFlags, Row, params_from_iter};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +27,8 @@ pub struct LocalSessionPage {
     /// 筛选结果里每个项目（`normalized_project_path`）的会话数，按最近使用排序；
     /// 分页只截会话，不截这里，界面按项目分组时用它显示整个项目的数量。
     pub projects: Vec<(String, usize)>,
+    /// 应用项目、归档和搜索筛选后，选定来源组之前的全量计数。
+    pub source_groups: Vec<SessionSourceGroupSummary>,
 }
 
 /// 会话列表的筛选条件，全部留空就是不筛选。
@@ -35,6 +40,8 @@ pub struct LocalSessionFilter {
     pub cwd: Option<String>,
     /// `Some(true)` 只要已归档的，`Some(false)` 只要未归档的。
     pub archived: Option<bool>,
+    /// 来源组的精确 key；无匹配时返回空页。
+    pub source_group_key: Option<String>,
 }
 
 impl LocalSessionFilter {
@@ -45,8 +52,9 @@ impl LocalSessionFilter {
     }
 }
 
-/// 项目目录的分组身份：Windows 盘符和 UNC 路径忽略大小写及长路径前缀，
-/// POSIX 路径保留大小写和空格。和前端 `projectPathKey` 一致。
+/// 项目目录的分组身份：统一分隔符、去掉末尾斜杠，保留大小写和空格；
+/// 去掉 Windows 长路径前缀（`\\?\C:\` → `C:/`，`\\?\UNC\srv\share` → `//srv/share`，#2791），
+/// 盘符统一大写（VS Code 里起的 Agent 会记成 `c:\…`，#2937）。和前端 `normalizeProjectPath` 一致。
 pub fn normalized_project_path(path: &str) -> String {
     let path = path.replace('\\', "/");
     let path = path.trim_end_matches('/');
@@ -123,10 +131,12 @@ struct CachedDatabase {
 struct IndexEntry {
     id: String,
     updated_at_ms: Option<i64>,
-    matches: bool,
     /// `normalized_project_path(cwd)`，按项目筛选、计数时不用再读详情。
     project: String,
     archived: bool,
+    matches: bool,
+    source: Option<String>,
+    originator: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -204,7 +214,7 @@ impl LocalSessionPager {
     }
 
     /// 按 `filter` 筛选后分页。项目目录、归档状态直接在缓存的索引上筛，只读当前页详情；
-    /// 搜索在索引阶段匹配侧栏名称或数据库标题，分页后只读当前页详情。
+    /// 搜索用缓存的匹配结果，来源分组完成后只读取当前页详情。
     pub fn list_filtered_page_with_thread_names(
         &mut self,
         codex_home: &Path,
@@ -213,16 +223,19 @@ impl LocalSessionPager {
         offset: usize,
         limit: usize,
     ) -> LocalSessionPage {
-        let (names, revision) = self
-            .thread_names
-            .snapshot(&codex_home.join("session_index.jsonl"));
-        let mut page = self.search_page_inner(paths, filter, offset, limit, Some(&names), revision);
-        for session in &mut page.sessions {
-            if let Some(name) = names.get(&session.id) {
-                session.title.clone_from(name);
-            }
-        }
-        page
+        self.list_filtered_page_with_rules(codex_home, paths, filter, offset, limit, &[])
+    }
+
+    pub fn list_filtered_page_with_rules(
+        &mut self,
+        codex_home: &Path,
+        paths: &[PathBuf],
+        filter: &LocalSessionFilter,
+        offset: usize,
+        limit: usize,
+        rules: &[SessionSourceRule],
+    ) -> LocalSessionPage {
+        self.list_index_filtered(Some(codex_home), paths, filter, offset, limit, rules)
     }
 
     pub fn search_page_with_thread_names(
@@ -246,7 +259,14 @@ impl LocalSessionPager {
         offset: usize,
         limit: usize,
     ) -> LocalSessionPage {
-        self.search_page(paths, offset, limit, "")
+        self.list_index_filtered(
+            None,
+            paths,
+            &LocalSessionFilter::default(),
+            offset,
+            limit,
+            &[],
+        )
     }
 
     pub fn search_page(
@@ -256,7 +276,8 @@ impl LocalSessionPager {
         limit: usize,
         search: &str,
     ) -> LocalSessionPage {
-        self.search_page_inner(
+        self.list_index_filtered(
+            None,
             paths,
             &LocalSessionFilter {
                 query: search.into(),
@@ -264,21 +285,28 @@ impl LocalSessionPager {
             },
             offset,
             limit,
-            None,
-            0,
+            &[],
         )
     }
 
-    fn search_page_inner(
+    /// 每个库在短读事务内校验索引并读取详情，确保同一库的总数和页面一致。
+    /// 独立数据库之间没有全局事务；同一 ID 按最新时间取值，时间相同时保留输入路径顺序。
+    fn list_index_filtered(
         &mut self,
+        codex_home: Option<&Path>,
         paths: &[PathBuf],
         filter: &LocalSessionFilter,
         offset: usize,
         limit: usize,
-        thread_names: Option<&HashMap<String, String>>,
-        thread_names_revision: u64,
+        rules: &[SessionSourceRule],
     ) -> LocalSessionPage {
         let search = filter.query.trim().to_lowercase();
+        let (names, thread_names_revision) = codex_home
+            .map(|home| {
+                self.thread_names
+                    .snapshot(&home.join("session_index.jsonl"))
+            })
+            .unwrap_or_default();
         let mut page = LocalSessionPage::default();
         let mut changed = false;
         if !self.databases.iter().map(|(path, _)| path).eq(paths) {
@@ -347,9 +375,9 @@ impl LocalSessionPager {
                     changed = true;
                     let query = session_query(&transaction)?;
                     let fields = if search.is_empty() {
-                        "id, updated_at_ms, cwd, archived"
+                        "id, updated_at_ms, cwd, archived, source, originator"
                     } else {
-                        "id, updated_at_ms, cwd, archived, title, model_provider"
+                        "id, updated_at_ms, cwd, archived, source, originator, title, model_provider"
                     };
                     let mut statement =
                         transaction.prepare(&format!("SELECT {fields} FROM ({query})"))?;
@@ -362,25 +390,27 @@ impl LocalSessionPager {
                                 let text = format!(
                                     "{} {} {} {}",
                                     id,
-                                    thread_names
-                                        .and_then(|names| names.get(&id))
+                                    names
+                                        .get(&id)
                                         .cloned()
-                                        .or(row.get::<_, Option<String>>(4)?)
+                                        .or(row.get::<_, Option<String>>(6)?)
                                         .unwrap_or_default(),
                                     row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                                    row.get::<_, Option<String>>(5)?.unwrap_or_default()
+                                    row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                                 )
                                 .to_lowercase();
                                 search.split_whitespace().all(|term| text.contains(term))
                             };
                             Ok(IndexEntry {
                                 id,
-                                updated_at_ms: row.get(1)?,
                                 matches,
+                                updated_at_ms: row.get(1)?,
                                 project: normalized_project_path(
                                     &row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                                 ),
                                 archived: row.get::<_, Option<i64>>(3)?.unwrap_or_default() != 0,
+                                source: row.get(4).ok(),
+                                originator: row.get(5).ok(),
                             })
                         })?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -433,7 +463,6 @@ impl LocalSessionPager {
             let mut seen = HashSet::new();
             self.order
                 .retain(|item| seen.insert(entry(item).id.as_str()));
-            self.order.retain(|item| entry(item).matches);
         }
 
         let entry = |&(source, index): &(usize, usize)| {
@@ -443,64 +472,99 @@ impl LocalSessionPager {
                 .2[index]
         };
         let cwd = filter.cwd.as_deref().map(normalized_project_path);
-        let filtered = filter.archived.is_some() || cwd.is_some();
-        let matching: Vec<(usize, usize)> = if filtered {
-            self.order
-                .iter()
-                .copied()
-                .filter(|item| filter.keeps_entry(entry(item), cwd.as_deref()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let matching = if filtered {
-            &matching[..]
-        } else {
-            &self.order[..]
-        };
-        page.total_count = matching.len();
-        page.projects = count_projects(matching.iter().map(|item| entry(item).project.as_str()));
-        page.has_more = offset.saturating_add(limit) < page.total_count;
-        let selected = matching
-            .get(offset.min(matching.len())..offset.saturating_add(limit).min(matching.len()))
-            .unwrap_or_default();
-        for (source, snapshot) in snapshots.iter().enumerate() {
-            let Some((path, transaction, index, query)) = snapshot else {
-                continue;
-            };
-            let ids: Vec<_> = selected
-                .iter()
-                .filter(|(db, _)| *db == source)
-                .map(|(_, entry)| &index[*entry].id)
-                .collect();
-            // 限制参数数量；这个数据层入口也可能被页大小更大的调用者使用。
-            for chunk in ids.chunks(100) {
-                let result = (|| -> anyhow::Result<Vec<LocalSession>> {
-                    let placeholders = vec!["?"; chunk.len()].join(",");
-                    // automation_runs 可能为同一会话保存多次运行，只解码最新的一条。
-                    let sql = format!(
-                        "SELECT * FROM (
-                            SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at_ms DESC) AS session_rank
-                            FROM ({query}) WHERE id IN ({placeholders})
-                         ) WHERE session_rank = 1 ORDER BY updated_at_ms DESC, id DESC"
-                    );
-                    let mut statement = transaction.prepare(&sql)?;
-                    let rows = statement
-                        .query_map(params_from_iter(chunk), |row| read_session(row, path))?;
-                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-                })();
-                match result {
-                    Ok(rows) => page.sessions.extend(rows),
-                    Err(error) => page.errors.push(format!("{}: {error}", path.display())),
+        let load_details = |ids_by_db: Vec<Vec<&str>>, errors: &mut Vec<String>| {
+            let mut details = HashMap::new();
+            for (snapshot, ids) in snapshots.iter().zip(ids_by_db) {
+                let Some((path, transaction, _, query)) = snapshot else {
+                    continue;
+                };
+                // 限制参数数量；这个数据层入口也可能被页大小更大的调用者使用。
+                for chunk in ids.chunks(100) {
+                    let result = (|| -> anyhow::Result<Vec<LocalSession>> {
+                        let placeholders = vec!["?"; chunk.len()].join(",");
+                        // automation_runs 可能为同一会话保存多次运行，只解码最新的一条。
+                        let sql = format!(
+                            "SELECT * FROM (
+                                SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at_ms DESC) AS session_rank
+                                FROM ({query}) WHERE id IN ({placeholders})
+                             ) WHERE session_rank = 1"
+                        );
+                        let mut statement = transaction.prepare(&sql)?;
+                        let rows = statement.query_map(params_from_iter(chunk), |row| {
+                            let mut session = read_session(row, path)?;
+                            if let Some(name) = names.get(&session.id) {
+                                session.title.clone_from(name);
+                            }
+                            Ok(session)
+                        })?;
+                        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                    })();
+                    match result {
+                        Ok(rows) => {
+                            details.extend(rows.into_iter().map(|row| (row.id.clone(), row)))
+                        }
+                        Err(error) => errors.push(format!("{}: {error}", path.display())),
+                    }
                 }
             }
-        }
-        page.sessions.sort_by(|left, right| {
-            right
-                .updated_at_ms
-                .cmp(&left.updated_at_ms)
-                .then_with(|| right.id.cmp(&left.id))
+            details
+        };
+
+        let candidates = self.order.iter().copied().filter_map(|item| {
+            let row = entry(&item);
+            let group = resolve_session_source_group(
+                row.source.as_deref(),
+                row.originator.as_deref(),
+                rules,
+            );
+            (row.matches && filter.keeps_entry(row, cwd.as_deref())).then_some((item, group))
         });
+        let range = offset..offset.saturating_add(limit);
+        let mut group_positions: HashMap<String, usize> = HashMap::new();
+        let mut projects = Vec::new();
+        let mut selected = Vec::new();
+        for (item, group) in candidates {
+            let row = entry(&item);
+            let id = row.id.as_str();
+            let group_index = if let Some(&index) = group_positions.get(&group.key) {
+                page.source_groups[index].count += 1;
+                index
+            } else {
+                let index = page.source_groups.len();
+                group_positions.insert(group.key.clone(), index);
+                page.source_groups
+                    .push(SessionSourceGroupSummary::from_resolved(group, 1));
+                index
+            };
+            if filter
+                .source_group_key
+                .as_ref()
+                .is_some_and(|key| key != &page.source_groups[group_index].key)
+            {
+                continue;
+            }
+            if range.contains(&page.total_count) {
+                selected.push((item.0, id, group_index));
+            }
+            projects.push(row.project.as_str());
+            page.total_count += 1;
+        }
+        page.projects = count_projects(projects.into_iter());
+        page.has_more = range.end < page.total_count;
+
+        let mut details = {
+            let mut ids_by_db = vec![Vec::new(); snapshots.len()];
+            for &(database, id, _) in &selected {
+                ids_by_db[database].push(id);
+            }
+            load_details(ids_by_db, &mut page.errors)
+        };
+        for (_, id, group_index) in selected {
+            if let Some(mut session) = details.remove(id) {
+                session.source_group_key = Some(page.source_groups[group_index].key.clone());
+                page.sessions.push(session);
+            }
+        }
         drop(snapshots);
         for (((path, cached), connection), version) in
             self.databases.iter_mut().zip(&connections).zip(versions)
@@ -531,6 +595,9 @@ pub(super) fn read_session(row: &Row<'_>, path: &Path) -> rusqlite::Result<Local
         updated_at_ms: row.get(5)?,
         rollout_path: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
         db_path: path.to_string_lossy().into_owned(),
+        source: row.get(7).ok(),
+        originator: row.get(8).ok(),
+        source_group_key: None,
     })
 }
 
@@ -547,6 +614,8 @@ pub(super) fn session_query(db: &Connection) -> anyhow::Result<String> {
             let provider = column("model_provider", "''");
             let archived = column("archived", "0");
             let rollout = column("rollout_path", "''");
+            let source = column("source", "NULL");
+            let originator = column("originator", "NULL");
             let updated = if columns.contains("updated_at_ms") {
                 "updated_at_ms"
             } else if columns.contains("updated_at") {
@@ -558,7 +627,7 @@ pub(super) fn session_query(db: &Connection) -> anyhow::Result<String> {
             };
             let filter = codex_thread_filter(db)?;
             Ok(format!(
-                "SELECT id, {title} AS title, {cwd} AS cwd, {provider} AS model_provider, {archived} AS archived, {updated} AS updated_at_ms, {rollout} AS rollout_path FROM threads {filter}"
+                "SELECT id, {title} AS title, {cwd} AS cwd, {provider} AS model_provider, {archived} AS archived, {updated} AS updated_at_ms, {rollout} AS rollout_path, {source} AS source, {originator} AS originator FROM threads {filter}"
             ))
         }
         Some(SchemaKind::CodexAutomationRuns) => {
@@ -572,7 +641,7 @@ pub(super) fn session_query(db: &Connection) -> anyhow::Result<String> {
             let updated = column("updated_at", "NULL");
             let created = column("created_at", "NULL");
             Ok(format!(
-                "SELECT thread_id AS id, {title} AS title, {cwd} AS cwd, '' AS model_provider, LOWER({status}) = 'archived' AS archived, COALESCE({updated}, {created}) AS updated_at_ms, '' AS rollout_path FROM automation_runs WHERE COALESCE(thread_id, '') <> ''"
+                "SELECT thread_id AS id, {title} AS title, {cwd} AS cwd, '' AS model_provider, LOWER({status}) = 'archived' AS archived, COALESCE({updated}, {created}) AS updated_at_ms, '' AS rollout_path, NULL AS source, NULL AS originator FROM automation_runs WHERE COALESCE(thread_id, '') <> ''"
             ))
         }
         _ => anyhow::bail!("Unsupported local storage schema"),

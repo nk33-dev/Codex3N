@@ -184,7 +184,11 @@ impl Sidecar {
     }
 
     pub async fn read_thread(&self, thread_id: &str) -> anyhow::Result<Value> {
-        let result = match self
+        Ok(self.read_thread_response(thread_id).await?["thread"].take())
+    }
+
+    pub(super) async fn read_thread_response(&self, thread_id: &str) -> anyhow::Result<Value> {
+        match self
             .call(
                 "thread/read",
                 json!({ "threadId": thread_id, "includeTurns": true }),
@@ -203,11 +207,10 @@ impl Sidecar {
                     "thread/read",
                     json!({ "threadId": thread_id, "includeTurns": false }),
                 )
-                .await?
+                .await
             }
-            result => result?,
-        };
-        Ok(result.get("thread").cloned().unwrap_or(Value::Null))
+            result => result,
+        }
     }
 
     pub(crate) async fn list_projects(&self) -> anyhow::Result<Vec<Value>> {

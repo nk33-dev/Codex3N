@@ -132,6 +132,12 @@ fn normalize_navigation(
         ("settings" | "pluginMarket" | "weixin" | "sessions", None)
         | ("enhance", None | Some("stepwise" | "dictation" | "promptEnhance"))
         | ("relay", None) => Ok(navigation),
+        // 只打开发布前检查界面，发布操作仍由用户在管理器里确认。
+        ("userScripts", None) => Ok(navigation),
+        ("userScripts", Some(section)) if section.starts_with("publish:") => {
+            crate::user_scripts::validate_extension_id(&section["publish:".len()..])?;
+            Ok(navigation)
+        }
         _ => anyhow::bail!(
             "不支持的管理工具导航：{}/{}",
             navigation.page,
@@ -151,6 +157,24 @@ mod tests {
             section: None,
         };
         assert_eq!(normalize_navigation(intent.clone()).unwrap(), intent);
+    }
+
+    #[test]
+    fn publish_navigation_only_accepts_extension_ids() {
+        let intent = |section: &str| ManagerNavigationIntent {
+            page: "userScripts".into(),
+            section: Some(section.into()),
+        };
+        let valid = intent("publish:my-notes_1");
+        assert_eq!(normalize_navigation(valid.clone()).unwrap(), valid);
+        for section in [
+            "publish:",
+            "publish:../other",
+            "publish:user:notes",
+            "delete:notes",
+        ] {
+            assert!(normalize_navigation(intent(section)).is_err());
+        }
     }
 
     #[test]

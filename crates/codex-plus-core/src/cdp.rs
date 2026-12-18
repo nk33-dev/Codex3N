@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CDP_HTTP_TIMEOUT: Duration = Duration::from_secs(3);
 const CDP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -50,20 +50,26 @@ pub fn endpoint_available(debug_port: u16) -> bool {
 }
 
 pub fn endpoint_available_with_timeout(debug_port: u16, timeout: Duration) -> bool {
+    // 两种回环地址和所有分段读取共用本轮预算，不能每读到一小段就重新计时。
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return false;
+    };
     [
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), debug_port),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), debug_port),
     ]
     .into_iter()
-    .any(|address| probe_endpoint(address, debug_port, timeout))
+    .any(|address| probe_endpoint(address, debug_port, deadline))
 }
 
-fn probe_endpoint(address: SocketAddr, debug_port: u16, timeout: Duration) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
+fn probe_endpoint(address: SocketAddr, debug_port: u16, deadline: Instant) -> bool {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, remaining()) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
+    if stream.set_write_timeout(Some(remaining())).is_err() {
+        return false;
+    }
     let request =
         format!("GET /json HTTP/1.1\r\nHost: 127.0.0.1:{debug_port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
@@ -73,9 +79,16 @@ fn probe_endpoint(address: SocketAddr, debug_port: u16, timeout: Duration) -> bo
     let mut response = Vec::new();
     let mut chunk = [0_u8; 8192];
     while response.len() < CDP_PROBE_MAX_BYTES {
+        let budget = remaining();
+        if budget.is_zero() || stream.set_read_timeout(Some(budget)).is_err() {
+            return false;
+        }
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => {
+                if remaining().is_zero() {
+                    return false;
+                }
                 response.extend_from_slice(&chunk[..read]);
                 if response_contains_codex_target(&response, debug_port) {
                     return true;
@@ -119,8 +132,8 @@ fn response_contains_codex_target(response: &[u8], debug_port: u16) -> bool {
     };
     targets.iter().any(|target| {
         is_injectable_page_target(target)
-            // 主窗口标题会随产品名称或页面状态变化；与注入目标选择保持一致。
-            && (is_primary_codex_page_target(target) || is_exact_codex_app_main_target(target))
+            // 只认能注入的桌面主页面，其他 app 页面即使标题含 Codex 也不能提前结束等待（#3559）。
+            && is_primary_codex_app_main_target(target)
             && target
                 .url
                 .trim()
@@ -336,9 +349,10 @@ pub fn pick_page_target(targets: &[CdpTarget]) -> anyhow::Result<CdpTarget> {
 }
 
 pub fn pick_injectable_codex_page_target(targets: &[CdpTarget]) -> anyhow::Result<CdpTarget> {
-    let priorities: [fn(&CdpTarget) -> bool; 4] = [
+    let priorities: [fn(&CdpTarget) -> bool; 5] = [
         is_exact_codex_app_main_target,
         is_primary_codex_app_target,
+        is_primary_codex_app_main_target,
         is_chatgpt_desktop_page_target,
         is_supported_codex_page_target,
     ];
@@ -386,6 +400,14 @@ pub fn is_primary_codex_page_target(target: &CdpTarget) -> bool {
 
 fn is_exact_codex_app_main_target(target: &CdpTarget) -> bool {
     target.url.trim().eq_ignore_ascii_case("app://-/index.html")
+}
+
+/// 属于 Codex / ChatGPT 桌面端主页面（`app://-/index.html`，允许带 query/hash），
+/// 且不是悬浮头像或快聊预热副窗；不依赖窗口标题包含 "Codex"（26.1201+ 标题为 "ChatGPT"，#3559）。
+fn is_primary_codex_app_main_target(target: &CdpTarget) -> bool {
+    is_codex_app_page_target(target)
+        && !is_avatar_overlay_page_target(target)
+        && !is_quick_chat_page_target(target)
 }
 
 fn is_primary_codex_app_target(target: &CdpTarget) -> bool {
@@ -535,17 +557,58 @@ mod endpoint_tests {
 
     #[test]
     fn response_parser_accepts_app_main_independently_of_window_title() {
-        for title in ["ChatGPT", ""] {
-            let body = target_body(title, "app://-/index.html");
+        for (title, url) in [
+            ("ChatGPT", "app://-/index.html"),
+            ("", "app://-/index.html"),
+            ("ChatGPT", "app://-/index.html?hostId=local"),
+            ("ChatGPT", "app://-/index.html?initialRoute=%2F"),
+            ("", "app://-/index.html#/thread/abc"),
+        ] {
+            let body = target_body(title, url);
             let targets = serde_json::from_str::<Vec<CdpTarget>>(&body).unwrap();
-            assert!(pick_injectable_codex_page_target(&targets).is_ok());
+            assert!(
+                pick_injectable_codex_page_target(&targets).is_ok(),
+                "should pick {title:?} {url}"
+            );
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
                 body.len()
             );
 
-            assert!(response_contains_codex_target(response.as_bytes(), 9229));
+            assert!(
+                response_contains_codex_target(response.as_bytes(), 9229),
+                "should accept {title:?} {url}"
+            );
         }
+    }
+
+    #[test]
+    fn readiness_and_injection_agree_on_workers_and_titles() {
+        let mut targets = serde_json::json!([
+            {"id":"worker", "type":"worker", "url":"app://-/index.html",
+             "webSocketDebuggerUrl":"ws://127.0.0.1:9229/devtools/page/worker"},
+            {"id":"other", "type":"page", "title":"Codex", "url":"app://-/browser.html",
+             "webSocketDebuggerUrl":"ws://127.0.0.1:9229/devtools/page/other"}
+        ]);
+        let ready = |items: &Value| {
+            let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{items}");
+            response_contains_codex_target(response.as_bytes(), 9229)
+        };
+        let pick = |items: &Value| {
+            let targets: Vec<CdpTarget> = serde_json::from_value(items.clone()).unwrap();
+            pick_injectable_codex_page_target(&targets)
+                .ok()
+                .map(|target| target.id)
+        };
+        assert_eq!(pick(&targets), None);
+        assert!(!ready(&targets));
+
+        targets.as_array_mut().unwrap().push(serde_json::json!({
+            "id":"main", "type":"page", "title":"当前会话", "url":"app://-/index.html?hostId=local",
+            "webSocketDebuggerUrl":"ws://127.0.0.1:9229/devtools/page/main"
+        }));
+        assert!(ready(&targets));
+        assert_eq!(pick(&targets).as_deref(), Some("main"));
     }
 
     #[test]
@@ -632,6 +695,35 @@ mod endpoint_tests {
 
         assert!(endpoint_available(port));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn fragmented_target_list_cannot_renew_the_startup_budget() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let port = address.port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let body =
+                target_body("Codex", "app://-/index.html").replace(":9229/", &format!(":{port}/"));
+            // 每次间隔都短于单次读取超时，但完整列表在启动预算之后才到。
+            for part in [
+                "HTTP/1.1 200 OK\r\n",
+                "Connection: close\r\n",
+                "\r\n",
+                &body,
+            ] {
+                thread::sleep(Duration::from_millis(40));
+                if stream.write_all(part.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+        let ready = probe_endpoint(address, port, Instant::now() + Duration::from_millis(100));
+        server.join().unwrap();
+        assert!(!ready);
     }
 
     #[test]

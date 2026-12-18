@@ -1285,7 +1285,14 @@ async fn reconcile_chatgpt_compat(home: &Path, settings: &BackendSettings) {
 /// 但不影响模型请求（模型不经过它）。
 fn chatgpt_compat_launch_env(settings: &BackendSettings) -> Vec<(&'static str, String)> {
     // 写入被拒绝（当前供应商依赖登录）时不带环境，Codex 按原样启动。
-    if !settings.chatgpt_compat_enabled || !crate::chatgpt_compat_apply::enabled() {
+    if !settings.chatgpt_compat_enabled {
+        return Vec::new();
+    }
+    if !crate::chatgpt_compat_apply::enabled() {
+        let _ = crate::diagnostic_log::append_diagnostic_log(
+            "launcher.chatgpt_compat_launch_env_skipped",
+            serde_json::json!({ "reason": "config_stash_missing" }),
+        );
         return Vec::new();
     }
     match crate::chatgpt_compat::launch_env() {
@@ -1311,7 +1318,14 @@ fn codex_launch_env(settings: &BackendSettings) -> Vec<(&'static str, String)> {
 
 /// 兼容服务开着时追加的启动参数：信任兼容服务证书的公钥指纹。
 fn chatgpt_compat_launch_args(settings: &BackendSettings) -> Vec<String> {
-    if !settings.chatgpt_compat_enabled || !crate::chatgpt_compat_apply::enabled() {
+    if !settings.chatgpt_compat_enabled {
+        return Vec::new();
+    }
+    if !crate::chatgpt_compat_apply::enabled() {
+        let _ = crate::diagnostic_log::append_diagnostic_log(
+            "launcher.chatgpt_compat_launch_args_skipped",
+            serde_json::json!({ "reason": "config_stash_missing" }),
+        );
         return Vec::new();
     }
     match crate::chatgpt_compat::spki_hash() {
@@ -1946,9 +1960,21 @@ impl LaunchHooks for DefaultLaunchHooks {
         if app_dir.extension().and_then(|value| value.to_str()) == Some("app")
             && !isolated_multi_instance
         {
-            let launch_action = select_macos_debug_launch_action(
-                is_macos_app_running(app_dir).await,
-                crate::cdp::endpoint_available(debug_port),
+            let expected_spki_arg = launch_extra_args
+                .iter()
+                .find(|arg| arg.starts_with(CHATGPT_COMPAT_SPKI_ARG_PREFIX))
+                .map(String::as_str);
+            let app_running = is_macos_app_running(app_dir).await;
+            let cdp_available = crate::cdp::endpoint_available(debug_port);
+            let compat_args_match = if app_running && cdp_available {
+                macos_running_app_matches_compat_requirement(app_dir, expected_spki_arg).await
+            } else {
+                true
+            };
+            let launch_action = select_macos_debug_launch_action_with_compat(
+                app_running,
+                cdp_available,
+                compat_args_match,
             );
             let cleanup_policy = match launch_action {
                 MacosDebugLaunchAction::LaunchNew => MacosCleanupPolicy::QuitIfNotPreviouslyRunning,
@@ -1956,11 +1982,17 @@ impl LaunchHooks for DefaultLaunchHooks {
                     MacosCleanupPolicy::SkipQuitBecauseAlreadyRunning
                 }
                 MacosDebugLaunchAction::RestartRunningApp => {
+                    let event_name = if cdp_available && !compat_args_match {
+                        "launcher.macos_existing_app_compat_mismatch_restart_requested"
+                    } else {
+                        "launcher.macos_existing_app_without_cdp_restart_requested"
+                    };
                     let _ = crate::diagnostic_log::append_diagnostic_log(
-                        "launcher.macos_existing_app_without_cdp_restart_requested",
+                        event_name,
                         serde_json::json!({
                             "app_dir": app_dir,
-                            "debug_port": debug_port
+                            "debug_port": debug_port,
+                            "compat_enabled": expected_spki_arg.is_some(),
                         }),
                     );
                     quit_macos_app_and_wait(app_dir).await?;
@@ -1976,12 +2008,24 @@ impl LaunchHooks for DefaultLaunchHooks {
             if let Some(index) = command.iter().position(|part| part == "--args") {
                 command.splice(index..index, env_args);
             }
+            if _settings.chatgpt_compat_enabled {
+                let env_keys: Vec<&str> = launch_extra_env.iter().map(|(k, _)| *k).collect();
+                let _ = crate::diagnostic_log::append_diagnostic_log(
+                    "launcher.chatgpt_compat_launch_attached",
+                    serde_json::json!({
+                        "env_keys": env_keys,
+                        "has_spki_arg": expected_spki_arg.is_some(),
+                        "macos_launch_action": format!("{launch_action:?}"),
+                    }),
+                );
+            }
             let executable = command
                 .first()
                 .ok_or_else(|| anyhow::anyhow!("macOS open command is empty"))?;
             let child = Command::new(executable)
                 .args(&command[1..])
                 .envs(no_proxy_env)
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -3263,6 +3307,7 @@ impl ProxyRequestLog {
             started: std::time::Instant::now(),
             entry: crate::request_log::RequestLogEntry {
                 route: None,
+                purpose: request.and_then(crate::request_log::request_purpose),
                 context_summary: None,
                 id: crate::request_log::RequestLogEntry::new_id(started_at_ms),
                 timestamp_ms: started_at_ms,
@@ -3473,6 +3518,9 @@ impl ProxyRequestLog {
         if self.written || self.silent {
             return;
         }
+        if self.entry.stream && self.entry.success && self.entry.stream_outcome.is_none() {
+            self.record_stream(Some("响应流未完成"), None, None);
+        }
         self.written = true;
         let finished_at_ms = current_time_ms();
         self.entry.finish(finished_at_ms);
@@ -3504,6 +3552,10 @@ pub(crate) enum ProxyOpener {
     Legacy,
     Gateway(crate::tools::ToolId),
 }
+
+mod proxy_stream;
+mod web_search_stream;
+pub(crate) use proxy_stream::forward_upstream_stream;
 
 pub(crate) async fn handle_protocol_proxy_connection(
     stream: &mut tokio::net::TcpStream,
@@ -3733,7 +3785,6 @@ async fn handle_protocol_proxy_connection_inner(
     if upstream.native_compaction_passthrough {
         let body = upstream.read_body().await?;
         request_log.record_usage_json(&body);
-        request_log.record_stream(None, None, None);
         let content_type = if upstream.content_type.is_empty() {
             if upstream.is_stream {
                 "text/event-stream; charset=utf-8"
@@ -3760,6 +3811,7 @@ async fn handle_protocol_proxy_connection_inner(
             remote_addr_text,
         );
         stream.shutdown().await?;
+        request_log.record_stream(None, None, None);
         return Ok(());
     }
     if upstream.is_stream {
@@ -3771,50 +3823,7 @@ async fn handle_protocol_proxy_connection_inner(
             &cors_allow_origin,
         )
         .await?;
-        if let Some(body) = upstream.buffered_body.take() {
-            // buffered 模式：整段 SSE 已由协议代理收齐并重试完成，这里一次性转发。
-            let mut transformer =
-                crate::protocol_proxy::ResponsesSseTransformer::for_request(request_json.as_ref())
-                    .filling_message_phase(crate::protocol_proxy::message_phase_fill_enabled())
-                    .stripping_backend_events(foreign_client);
-            let mut out = transformer.push_bytes(&body);
-            out.extend(transformer.flush_pending());
-            stream.write_all(&out).await?;
-            let final_usage = transformer.final_response_usage();
-            let usage = transformer.take_usage();
-            let detail = transformer.take_failure_detail();
-            let failure = transformer.finish();
-            let detail_for_log = detail.clone();
-            request_log.record_stream(failure.as_deref(), usage, detail);
-            if let Some(reason) = failure {
-                let _ = crate::diagnostic_log::append_diagnostic_log(
-                    "helper.protocol_proxy_stream_failed",
-                    serde_json::json!({
-                        "method": method,
-                        "path": path,
-                        "status": "200 OK",
-                        "stream_outcome": "failed",
-                        "wireApi": upstream.wire_api,
-                        "buffered": true,
-                        "error": reason,
-                        "detail": detail_for_log,
-                        "remote_addr": remote_addr_text
-                    }),
-                );
-            } else {
-                log_helper_response(
-                    "helper.protocol_proxy_stream_ok",
-                    method,
-                    path,
-                    "200 OK",
-                    remote_addr_text,
-                );
-            }
-            stream.shutdown().await?;
-            request_log.record_final_response(final_usage);
-            return Ok(());
-        }
-        if upstream.compaction {
+        if upstream.buffered_body.is_none() && upstream.compaction {
             // v2 远程压缩：无论上游协议都重组为恰好一个 compaction 输出项，
             // 压缩无增量展示诉求，收齐上游文本后一次性下发。
             // SSE 事件可能跨网络 chunk 拆开，converter 内部按事件边界缓冲。
@@ -3838,7 +3847,15 @@ async fn handle_protocol_proxy_connection_inner(
             let mut gemini_bridge =
                 is_gemini_upstream.then(crate::gemini_bridge::GeminiSseToChatSse::default);
             let mut bytes_stream = upstream.take_response()?.bytes_stream();
-            while let Some(chunk) = bytes_stream.next().await {
+            let idle_timeout = upstream_stream_idle_timeout();
+            let mut stream_error = None;
+            while let Some(chunk) = next_upstream_chunk_cancellable(
+                &mut bytes_stream,
+                idle_timeout,
+                Some(&live_request_id),
+            )
+            .await
+            {
                 match chunk {
                     Ok(bytes) => {
                         let payload = if let Some(bridge) = anthropic_bridge.as_mut() {
@@ -3852,8 +3869,9 @@ async fn handle_protocol_proxy_connection_inner(
                             converter.push_upstream_bytes(&payload);
                         }
                     }
-                    Err(error) => {
-                        converter.fail(format!("Stream error: {error}"), None);
+                    Err(reason) => {
+                        stream_error = Some(reason.clone());
+                        converter.fail(reason, Some("stream_error".to_string()));
                         break;
                     }
                 }
@@ -3878,12 +3896,23 @@ async fn handle_protocol_proxy_connection_inner(
                     );
                 }
             }
+            // bridge.finish() may report a generic missing-terminal-event failure. Keep the
+            // actionable transport/idle-timeout/cancellation reason as the final outcome.
+            if let Some(reason) = stream_error.as_ref() {
+                converter.fail(reason.clone(), Some("stream_error".to_string()));
+            }
             let outcome = converter.finish_with_outcome();
-            request_log.record_stream(
-                (!outcome.succeeded).then_some("compaction stream failed"),
-                None,
-                None,
-            );
+            if !outcome.succeeded {
+                request_log.record_stream(
+                    Some(
+                        stream_error
+                            .as_deref()
+                            .unwrap_or("compaction stream failed"),
+                    ),
+                    None,
+                    None,
+                );
+            }
             stream.write_all(&outcome.payload).await?;
             log_helper_response(
                 if outcome.succeeded {
@@ -3897,9 +3926,13 @@ async fn handle_protocol_proxy_connection_inner(
                 remote_addr_text,
             );
             stream.shutdown().await?;
+            if outcome.succeeded {
+                request_log.record_stream(None, None, None);
+            }
             return Ok(());
         }
-        if upstream.wire_api == crate::protocol_proxy::UpstreamWireApi::Responses
+        if upstream.buffered_body.is_none()
+            && upstream.wire_api == crate::protocol_proxy::UpstreamWireApi::Responses
             && upstream.exec_adapted
         {
             let mut converter = crate::responses_exec_sse::ExecSseAdapter::for_adaptation(
@@ -3910,17 +3943,35 @@ async fn handle_protocol_proxy_connection_inner(
                 && !foreign_client)
                 .then(crate::protocol_proxy::ResponsesSseTransformer::phase_fill_only);
             let mut bytes_stream = upstream.take_response()?.bytes_stream();
+            let idle_timeout = upstream_stream_idle_timeout();
+            let mut stream_error = None;
             // exec 兼容链路同样过拓展的网关响应流中间件。
             let mut extension_filter =
                 crate::extension_gateway::ResponseFilter::start(path, request_json.as_ref()).await;
-            while let Some(chunk) = bytes_stream.next().await {
+            while let Some(chunk) = next_upstream_chunk_cancellable(
+                &mut bytes_stream,
+                idle_timeout,
+                Some(&live_request_id),
+            )
+            .await
+            {
                 let converted = match chunk {
                     Ok(bytes) => match converter.push_bytes(&bytes) {
                         Ok(converted) => converted,
                         Err(_) => converter.fail(),
                     },
-                    Err(_) => converter.fail(),
+                    Err(reason) => {
+                        stream_error = Some(reason);
+                        converter.fail()
+                    }
                 };
+                if converter.is_complete() && !converter.succeeded() {
+                    request_log.record_stream(
+                        Some(stream_error.as_deref().unwrap_or("exec stream failed")),
+                        None,
+                        None,
+                    );
+                }
                 let converted = match phase.as_mut() {
                     Some(phase) => phase.push_bytes(&converted),
                     None => converted,
@@ -3930,11 +3981,19 @@ async fn handle_protocol_proxy_connection_inner(
                     None => converted,
                 };
                 stream.write_all(&converted).await?;
-                if converter.is_complete() {
+                if converter.is_complete() || stream_error.is_some() {
                     break;
                 }
             }
             let mut tail = converter.finish()?;
+            let exec_succeeded = converter.succeeded();
+            if !exec_succeeded && request_log.entry.stream_outcome.is_none() {
+                request_log.record_stream(
+                    Some(stream_error.as_deref().unwrap_or("exec stream failed")),
+                    None,
+                    None,
+                );
+            }
             if let Some(phase) = phase.as_mut() {
                 tail = phase.push_bytes(&tail);
                 tail.extend(phase.flush_pending());
@@ -3944,46 +4003,26 @@ async fn handle_protocol_proxy_connection_inner(
                 tail.extend(filter.finish().await);
             }
             stream.write_all(&tail).await?;
-            let exec_succeeded = converter.succeeded();
             if let Some(outcome) = upstream.exec_outcome.as_mut() {
                 outcome.finish(exec_succeeded);
             }
-            request_log.record_stream(
-                (!exec_succeeded).then_some("exec stream failed"),
-                None,
-                None,
-            );
             stream.shutdown().await?;
+            if exec_succeeded {
+                request_log.record_stream(None, None, None);
+            }
             return Ok(());
         }
-        let stream_prefix = std::mem::take(&mut upstream.stream_prefix);
-        // 拓展的网关响应流中间件：在 Codex++ 自己的转换之后、写给 Codex 之前改写事件。
-        let mut sink = ExtensionResponseSink::new(stream, path, request_json.as_ref()).await;
-        let response_unmodified = sink.filter.is_none();
-        let mut final_usage = None;
-        let (failure, usage, failure_detail, first_output_at_ms) =
-            forward_protocol_proxy_stream_for_client_with_live_request(
-                &mut sink,
-                &stream_prefix,
-                upstream.take_response()?,
-                upstream.wire_api,
-                request_json.as_ref(),
-                session_headers.thread_id,
-                foreign_client,
-                Some(live_request_id.as_str()),
-                &mut final_usage,
-            )
-            .await?;
-        sink.finish().await?;
-        if !response_unmodified {
-            final_usage = None;
-        }
-        if let Some(first_output_at_ms) = first_output_at_ms {
-            request_log.mark_first_token_at(first_output_at_ms);
-        }
-        let failure_detail_for_log = failure_detail.clone();
-        request_log.record_stream(failure.as_deref(), usage, failure_detail);
-        if let Some(reason) = failure {
+        let (failure, failure_detail) = proxy_stream::deliver_http_stream(
+            stream,
+            &mut upstream,
+            path,
+            request_json.as_ref(),
+            session_headers,
+            foreign_client,
+            &mut request_log,
+        )
+        .await?;
+        if let Some(reason) = failure.as_deref() {
             let _ = crate::diagnostic_log::append_diagnostic_log(
                 "helper.protocol_proxy_stream_failed",
                 serde_json::json!({
@@ -3994,7 +4033,7 @@ async fn handle_protocol_proxy_connection_inner(
                     "wireApi": upstream.wire_api,
                     "compactV2": request_json.as_ref().is_some_and(crate::protocol_proxy::request_has_compaction_trigger),
                     "error": reason,
-                    "detail": failure_detail_for_log,
+                    "detail": failure_detail.as_deref(),
                     "remote_addr": remote_addr_text
                 }),
             );
@@ -4007,8 +4046,6 @@ async fn handle_protocol_proxy_connection_inner(
                 remote_addr_text,
             );
         }
-        stream.shutdown().await?;
-        request_log.record_final_response(final_usage);
         return Ok(());
     }
     let upstream_body = match upstream.read_body().await {
@@ -4021,6 +4058,13 @@ async fn handle_protocol_proxy_connection_inner(
             return Err(error);
         }
     };
+    if crate::gateway::capture::is_enabled() {
+        crate::gateway::capture::set_upstream_response(
+            &live_request_id,
+            upstream.status_code,
+            &upstream_body,
+        );
+    }
     request_log.record_usage_json(&upstream_body);
     if upstream.compaction {
         // v2 远程压缩非流式路径：同样重组为单个 compaction 输出项。
@@ -4108,6 +4152,9 @@ async fn handle_protocol_proxy_connection_inner(
             .ok()
             .as_ref()
             .and_then(crate::request_log::final_response_usage);
+        if crate::gateway::capture::is_enabled() {
+            crate::gateway::capture::set_downstream_response(&live_request_id, 200, &body);
+        }
         write_http_response_with_usage(
             stream,
             "200 OK",
@@ -4135,6 +4182,9 @@ async fn handle_protocol_proxy_connection_inner(
     let (response_json, usage) =
         non_stream_body_to_responses(upstream.wire_api, &upstream_body, request_json.as_ref())?;
     let body = serde_json::to_vec(&response_json)?;
+    if crate::gateway::capture::is_enabled() {
+        crate::gateway::capture::set_downstream_response(&live_request_id, 200, &body);
+    }
     request_log.entry.usage = request_log.entry.usage.take().or(usage);
     let final_usage = (upstream.wire_api
         == crate::protocol_proxy::UpstreamWireApi::ChatCompletions)
@@ -6066,8 +6116,22 @@ async fn handle_chat_completions_proxy_connection(
     if upstream.is_stream && is_success {
         write_http_stream_headers(stream, &status, &content_type, &cors_allow_origin).await?;
         let mut bytes_stream = upstream.take_response()?.bytes_stream();
-        while let Some(chunk) = bytes_stream.next().await {
-            stream.write_all(&chunk?).await?;
+        let idle_timeout = upstream_stream_idle_timeout();
+        while let Some(chunk) = next_upstream_chunk(&mut bytes_stream, idle_timeout).await {
+            match chunk {
+                Ok(bytes) => stream.write_all(&bytes).await?,
+                Err(reason) => {
+                    log_helper_proxy_failure(
+                        "helper.chat_completions_proxy_stream_failed",
+                        method,
+                        path,
+                        &reason,
+                        remote_addr_text,
+                    );
+                    stream.shutdown().await?;
+                    return Ok(());
+                }
+            }
         }
         log_helper_response(
             "helper.chat_completions_proxy_stream_ok",
@@ -6195,6 +6259,25 @@ impl SseSink for tokio::net::TcpStream {
     }
 }
 
+/// 仅在主动开启抓包时记录经过中间件后实际发送的响应。
+struct DownstreamCaptureSink<'a> {
+    inner: &'a mut tokio::net::TcpStream,
+    live_request_id: &'a str,
+}
+
+impl SseSink for DownstreamCaptureSink<'_> {
+    async fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if !bytes.is_empty() && crate::gateway::capture::is_enabled() {
+            crate::gateway::capture::append_downstream_response(
+                self.live_request_id,
+                Some(200),
+                bytes,
+            );
+        }
+        self.inner.write_all(bytes).await
+    }
+}
+
 /// 在任意 SseSink 外面套上拓展的网关响应流中间件；没有中间件时直通。
 pub(crate) struct ExtensionResponseSink<'a, S> {
     pub(crate) inner: &'a mut S,
@@ -6240,7 +6323,20 @@ impl<S: SseSink> SseSink for ExtensionResponseSink<'_, S> {
 
 // 上游流空闲超时：这么久一个字节都没收到就放弃这次转发。挂住的上游流会让网关请求
 // 处理函数永远不结束，InFlight 标记和本地限速名额一起泄漏（#3265）。
-pub(crate) const UPSTREAM_STREAM_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) fn upstream_stream_idle_timeout() -> std::time::Duration {
+    let settings = crate::settings::SettingsStore::default()
+        .load()
+        .unwrap_or_default();
+    upstream_stream_idle_timeout_for_settings(&settings)
+}
+
+fn upstream_stream_idle_timeout_for_settings(
+    settings: &crate::settings::BackendSettings,
+) -> std::time::Duration {
+    std::time::Duration::from_secs(crate::settings::clamp_upstream_stream_idle_timeout_secs(
+        settings.upstream_stream_idle_timeout_secs,
+    ))
+}
 
 /// 读上游流的下一段：正常返回 `Some(Ok(bytes))`，EOF 返回 `None`；
 /// 读取出错或超过 `idle` 没有任何数据时返回 `Some(Err(原因))`（空闲超时按断流处理）。
@@ -6267,23 +6363,55 @@ pub(crate) async fn next_upstream_chunk_cancellable<T, S>(
 where
     S: futures_util::Stream<Item = std::result::Result<T, reqwest::Error>> + Unpin,
 {
-    tokio::select! {
-        chunk = chunks.next() => {
-            chunk.map(|result| result.map_err(|error| error.without_url().to_string()))
+    match (UpstreamWait {
+        live_request_id,
+        idle,
+    })
+    .run(chunks.next())
+    .await
+    {
+        Ok(chunk) => chunk.map(|result| result.map_err(|error| error.without_url().to_string())),
+        Err(error) => Some(Err(error.to_string())),
+    }
+}
+
+/// 每次真正收到上游数据后才开始下一次等待。保活只写下游，不重置空闲期限。
+#[derive(Clone, Copy)]
+pub(crate) struct UpstreamWait<'a> {
+    live_request_id: Option<&'a str>,
+    idle: std::time::Duration,
+}
+
+impl<'a> UpstreamWait<'a> {
+    pub(crate) fn new(
+        live_request_id: Option<&'a str>,
+        settings: &crate::settings::BackendSettings,
+    ) -> Self {
+        Self {
+            live_request_id,
+            idle: upstream_stream_idle_timeout_for_settings(settings),
         }
-        _ = crate::request_log::wait_cancelled(live_request_id) => {
-            Some(Err("请求已在请求日志中手动取消".to_string()))
-        }
-        _ = tokio::time::sleep(idle) => {
-            Some(Err(format!(
-                "上游响应流空闲超时（{} 秒没有任何数据），放弃这次转发",
-                idle.as_secs()
-            )))
+    }
+
+    pub(crate) async fn run<T>(
+        &self,
+        future: impl std::future::Future<Output = T>,
+    ) -> anyhow::Result<T> {
+        tokio::select! {
+            biased;
+            _ = crate::request_log::wait_cancelled(self.live_request_id) => {
+                anyhow::bail!("请求已在请求日志中手动取消")
+            }
+            result = future => Ok(result),
+            _ = tokio::time::sleep(self.idle) => {
+                anyhow::bail!("上游响应流空闲超时（{} 秒没有任何数据），放弃这次转发", self.idle.as_secs())
+            }
         }
     }
 }
 
 // 返回流失败原因与（可选的）usage；HTTP 响应头已经发送，不能再把失败伪装成第二个 HTTP 502。
+#[cfg(test)]
 pub(crate) async fn forward_protocol_proxy_stream<S: SseSink>(
     stream: &mut S,
     prefix: &[u8],
@@ -6303,37 +6431,9 @@ pub(crate) async fn forward_protocol_proxy_stream<S: SseSink>(
     .await
 }
 
-pub(crate) async fn forward_protocol_proxy_stream_with_live_request<S: SseSink>(
-    stream: &mut S,
-    prefix: &[u8],
-    response: reqwest::Response,
-    wire_api: crate::protocol_proxy::UpstreamWireApi,
-    request: Option<&Value>,
-    thread_id: Option<&str>,
-    live_request_id: Option<&str>,
-) -> anyhow::Result<(
-    Option<String>,
-    Option<crate::request_log::RequestUsage>,
-    Option<String>,
-    Option<u64>,
-)> {
-    let mut ignored = None;
-    forward_protocol_proxy_stream_for_client_with_live_request(
-        stream,
-        prefix,
-        response,
-        wire_api,
-        request,
-        thread_id,
-        false,
-        live_request_id,
-        &mut ignored,
-    )
-    .await
-}
-
 /// 同 `forward_protocol_proxy_stream`；`foreign_client` 为真时下游不是 Codex，
 /// Responses 流里去掉 ChatGPT 订阅后端的私有事件。
+#[cfg(test)]
 pub(crate) async fn forward_protocol_proxy_stream_for_client<S: SseSink>(
     stream: &mut S,
     prefix: &[u8],
@@ -6348,21 +6448,25 @@ pub(crate) async fn forward_protocol_proxy_stream_for_client<S: SseSink>(
     Option<String>,
     Option<u64>,
 )> {
-    forward_protocol_proxy_stream_for_client_with_live_request(
-        stream,
-        prefix,
-        response,
-        wire_api,
-        request,
-        thread_id,
-        foreign_client,
-        None,
-        &mut None,
-    )
-    .await
+    let mut log = ProxyRequestLog::begin_with("POST", "/responses", request, None, true);
+    let (failure, detail, first_output_at_ms) =
+        forward_protocol_proxy_stream_for_client_with_live_request(
+            stream,
+            prefix,
+            response,
+            wire_api,
+            request,
+            thread_id,
+            foreign_client,
+            None,
+            &mut None,
+            &mut log,
+        )
+        .await?;
+    Ok((failure, log.entry.usage.take(), detail, first_output_at_ms))
 }
 
-// 保持网关等现有调用者的接口；Codex 代理额外传入进行中日志 id。
+// 先登记已观察到的计量与失败；下游断开不能抹去上游的真实结果。
 async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
     stream: &mut S,
     prefix: &[u8],
@@ -6373,13 +6477,10 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
     foreign_client: bool,
     live_request_id: Option<&str>,
     final_response_usage: &mut Option<crate::request_log::FinalResponseUsage>,
-) -> anyhow::Result<(
-    Option<String>,
-    Option<crate::request_log::RequestUsage>,
-    Option<String>,
-    Option<u64>,
-)> {
+    request_log: &mut ProxyRequestLog,
+) -> anyhow::Result<(Option<String>, Option<String>, Option<u64>)> {
     *final_response_usage = None;
+    let idle_timeout = upstream_stream_idle_timeout();
     let mut chunks = response.bytes_stream();
     let mut first_output_at_ms = None;
     if wire_api == crate::protocol_proxy::UpstreamWireApi::Responses {
@@ -6388,19 +6489,28 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
             .stripping_backend_events(foreign_client);
         // 代理预读过的开头必须先原样补写，否则 Codex 会丢掉 response.created 等事件。
         if !prefix.is_empty() {
-            let out = transformer.push_bytes(prefix);
-            stream.send(&out).await?;
-            if transformer.has_failed() {
-                let usage = transformer.take_usage();
-                let detail = transformer.take_failure_detail();
-                return Ok((transformer.finish(), usage, detail, first_output_at_ms));
+            if crate::gateway::capture::is_enabled()
+                && let Some(id) = live_request_id
+            {
+                crate::gateway::capture::append_upstream_response(id, Some(200), prefix);
             }
+            let out = transformer.push_bytes(prefix);
+            if let Some(usage) = transformer.take_usage() {
+                request_log.entry.usage = Some(usage);
+            }
+            if transformer.has_failed() {
+                let detail = transformer.take_failure_detail();
+                let failure = transformer.finish().expect("failed stream has a reason");
+                request_log.record_stream(Some(&failure), None, detail.clone());
+                stream.send(&out).await?;
+                return Ok((Some(failure), detail, first_output_at_ms));
+            }
+            stream.send(&out).await?;
         }
         // 协议完成后立即释放请求日志和网关名额，不依赖上游关闭 HTTP 流。
         while !transformer.has_completed() {
             let Some(chunk) =
-                next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id)
-                    .await
+                next_upstream_chunk_cancellable(&mut chunks, idle_timeout, live_request_id).await
             else {
                 break;
             };
@@ -6408,35 +6518,45 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                 Ok(bytes) => {
                     observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
                     let out = transformer.push_bytes(&bytes);
-                    stream.send(&out).await?;
+                    // 先保留上游计量：下游可能在写出终态事件时断开。
+                    if let Some(usage) = transformer.take_usage() {
+                        request_log.entry.usage = Some(usage);
+                    }
                     // 超限等终态失败要立即结束流，不能等上游 EOF；
                     // 否则上游保持连接时失败迟迟不上报，残片也会继续被转发。
                     if transformer.has_failed() {
-                        let usage = transformer.take_usage();
                         let detail = transformer.take_failure_detail();
-                        return Ok((transformer.finish(), usage, detail, first_output_at_ms));
+                        let failure = transformer.finish().expect("failed stream has a reason");
+                        request_log.record_stream(Some(&failure), None, detail.clone());
+                        stream.send(&out).await?;
+                        return Ok((Some(failure), detail, first_output_at_ms));
                     }
+                    stream.send(&out).await?;
                 }
                 Err(reason) => {
                     // 断流（含空闲超时）时仍在暂存的消息原样补写，不丢事件。
                     let pending = transformer.flush_pending();
+                    let detail = transformer.take_failure_detail();
+                    request_log.record_stream(Some(&reason), None, detail.clone());
                     if !pending.is_empty() {
                         stream.send(&pending).await?;
                     }
-                    let usage = transformer.take_usage();
-                    let detail = transformer.take_failure_detail();
-                    return Ok((Some(reason), usage, detail, first_output_at_ms));
+                    return Ok((Some(reason), detail, first_output_at_ms));
                 }
             }
         }
         let pending = transformer.flush_pending();
+        let detail = transformer.take_failure_detail();
+        let terminal = transformer.final_response_usage();
+        let failure = transformer.finish();
+        if let Some(reason) = failure.as_deref() {
+            request_log.record_stream(Some(reason), None, detail.clone());
+        }
         if !pending.is_empty() {
             stream.send(&pending).await?;
         }
-        let usage = transformer.take_usage();
-        let detail = transformer.take_failure_detail();
-        *final_response_usage = transformer.final_response_usage();
-        return Ok((transformer.finish(), usage, detail, first_output_at_ms));
+        *final_response_usage = terminal;
+        return Ok((failure, detail, first_output_at_ms));
     }
     if wire_api == crate::protocol_proxy::UpstreamWireApi::AnthropicMessages {
         // Anthropic SSE → chat SSE → Responses SSE，终端事件语义与 chat 上游一致。
@@ -6444,20 +6564,22 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
             .map(crate::anthropic_bridge::AnthropicSseToResponsesConverter::with_request)
             .unwrap_or_default();
         while let Some(next) =
-            next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id)
-                .await
+            next_upstream_chunk_cancellable(&mut chunks, idle_timeout, live_request_id).await
         {
             match next {
                 Ok(bytes) => {
                     observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
                     let converted = converter.push_bytes(&bytes);
+                    request_log.entry.usage = converter.request_usage();
+                    if converter.has_failed() {
+                        request_log.record_stream(Some("上游返回了流式错误事件"), None, None);
+                    }
                     if !converted.is_empty() {
                         stream.send(&converted).await?;
                     }
                     if converter.has_failed() {
                         return Ok((
                             Some("上游返回了流式错误事件".to_string()),
-                            converter.request_usage(),
                             None,
                             first_output_at_ms,
                         ));
@@ -6471,13 +6593,9 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                         "上游响应流读取失败".to_string(),
                         Some("stream_error".to_string()),
                     );
+                    request_log.record_stream(Some(&reason), converter.request_usage(), None);
                     stream.send(&failed).await?;
-                    return Ok((
-                        Some(reason),
-                        converter.request_usage(),
-                        None,
-                        first_output_at_ms,
-                    ));
+                    return Ok((Some(reason), None, first_output_at_ms));
                 }
             }
         }
@@ -6488,34 +6606,41 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                 STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
+            request_log.record_stream(Some("上游缺少完成事件"), converter.request_usage(), None);
             stream.send(&failed).await?;
             return Ok((
                 Some("上游缺少完成事件".to_string()),
-                converter.request_usage(),
                 None,
                 first_output_at_ms,
             ));
         }
-        stream.send(&converter.finish()).await?;
-        return Ok((None, converter.request_usage(), None, first_output_at_ms));
+        let tail = converter.finish();
+        request_log.entry.usage = converter.request_usage();
+        stream.send(&tail).await?;
+        return Ok((None, None, first_output_at_ms));
     }
     if wire_api == crate::protocol_proxy::UpstreamWireApi::Gemini {
         // Gemini SSE → chat SSE → Responses SSE，终端事件语义与 Anthropic / chat 一致。
         let mut converter = request
             .map(crate::gemini_bridge::GeminiSseToResponsesConverter::with_request)
             .unwrap_or_default();
-        while let Some(chunk) = next_upstream_chunk(&mut chunks, UPSTREAM_STREAM_IDLE).await {
+        while let Some(chunk) =
+            next_upstream_chunk_cancellable(&mut chunks, idle_timeout, live_request_id).await
+        {
             match chunk {
                 Ok(bytes) => {
                     observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
                     let converted = converter.push_bytes(&bytes);
+                    request_log.entry.usage = converter.request_usage();
+                    if converter.has_failed() {
+                        request_log.record_stream(Some("上游返回了流式错误事件"), None, None);
+                    }
                     if !converted.is_empty() {
                         stream.send(&converted).await?;
                     }
                     if converter.has_failed() {
                         return Ok((
                             Some("上游返回了流式错误事件".to_string()),
-                            converter.request_usage(),
                             None,
                             first_output_at_ms,
                         ));
@@ -6524,18 +6649,14 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                         break;
                     }
                 }
-                Err(error) => {
+                Err(reason) => {
                     let failed = converter.fail(
                         "上游响应流读取失败".to_string(),
                         Some("stream_error".to_string()),
                     );
+                    request_log.record_stream(Some(&reason), converter.request_usage(), None);
                     stream.send(&failed).await?;
-                    return Ok((
-                        Some(error),
-                        converter.request_usage(),
-                        None,
-                        first_output_at_ms,
-                    ));
+                    return Ok((Some(reason), None, first_output_at_ms));
                 }
             }
         }
@@ -6544,32 +6665,37 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                 STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
+            request_log.record_stream(Some("上游缺少完成事件"), converter.request_usage(), None);
             stream.send(&failed).await?;
             return Ok((
                 Some("上游缺少完成事件".to_string()),
-                converter.request_usage(),
                 None,
                 first_output_at_ms,
             ));
         }
-        stream.send(&converter.finish()).await?;
-        return Ok((None, converter.request_usage(), None, first_output_at_ms));
+        let tail = converter.finish();
+        request_log.entry.usage = converter.request_usage();
+        stream.send(&tail).await?;
+        return Ok((None, None, first_output_at_ms));
     }
     let mut converter = request
         .map(crate::protocol_proxy::ChatSseToResponsesConverter::with_request)
         .unwrap_or_default();
     while let Some(next) =
-        next_upstream_chunk_cancellable(&mut chunks, UPSTREAM_STREAM_IDLE, live_request_id).await
+        next_upstream_chunk_cancellable(&mut chunks, idle_timeout, live_request_id).await
     {
         match next {
             Ok(bytes) => {
                 observe_protocol_proxy_output(&bytes, &mut first_output_at_ms, live_request_id);
                 let converted = converter.push_bytes(&bytes);
+                request_log.entry.usage = converter.request_usage();
+                if converter.has_failed() {
+                    request_log.record_stream(Some("上游返回了流式错误事件"), None, None);
+                }
                 stream.send(&converted).await?;
                 if converter.has_failed() {
                     return Ok((
                         Some("上游返回了流式错误事件".to_string()),
-                        converter.request_usage(),
                         None,
                         first_output_at_ms,
                     ));
@@ -6583,13 +6709,9 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                     "上游响应流读取失败".to_string(),
                     Some("stream_error".to_string()),
                 );
+                request_log.record_stream(Some(&reason), converter.request_usage(), None);
                 stream.send(&failed).await?;
-                return Ok((
-                    Some(reason),
-                    converter.request_usage(),
-                    None,
-                    first_output_at_ms,
-                ));
+                return Ok((Some(reason), None, first_output_at_ms));
             }
         }
     }
@@ -6599,19 +6721,21 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
             STREAM_CUT_MESSAGE.to_string(),
             Some("stream_incomplete".to_string()),
         );
+        request_log.record_stream(Some("上游缺少完成事件"), converter.request_usage(), None);
         stream.send(&failed).await?;
         return Ok((
             Some("上游缺少完成事件".to_string()),
-            converter.request_usage(),
             None,
             first_output_at_ms,
         ));
     }
-    stream.send(&converter.finish()).await?;
+    let tail = converter.finish();
+    request_log.entry.usage = converter.request_usage();
+    stream.send(&tail).await?;
     record_chat_converter_usage(thread_id, &converter);
     *final_response_usage = converter.final_response_usage();
     // 流式 Chat 上游的用量也要进请求日志和网关用量统计（#2803）。
-    Ok((None, converter.request_usage(), None, first_output_at_ms))
+    Ok((None, None, first_output_at_ms))
 }
 
 // 沿用普通转发的首字口径：第一段非空上游 body；HTTP 头和空块不算。
@@ -6621,6 +6745,12 @@ fn observe_protocol_proxy_output(
     first_output_at_ms: &mut Option<u64>,
     live_request_id: Option<&str>,
 ) {
+    if !bytes.is_empty()
+        && crate::gateway::capture::is_enabled()
+        && let Some(id) = live_request_id
+    {
+        crate::gateway::capture::append_upstream_response(id, Some(200), bytes);
+    }
     if !bytes.is_empty() && first_output_at_ms.is_none() {
         *first_output_at_ms = Some(current_time_ms());
         if let Some(id) = live_request_id {
@@ -7425,6 +7555,10 @@ async fn launch_packaged_multi_instance(
 /// 包上下文兜底启动后等待调试端口就绪的上限。超过即报错，不再进入 90 秒注入预算。
 #[cfg_attr(not(windows), allow(dead_code))]
 const PACKAGED_CONTEXT_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 宿主已确认 `PORT_READY=1` 时，Electron 渲染主页面冷启动在慢机上可达 35–45 秒（#3559），给 60 秒宽限。
+#[cfg_attr(not(windows), allow(dead_code))]
+const PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
 
 /// AUMID 激活后的观察：直到调试端口就绪、确认激活进程秒退、或验证窗口耗尽（issue #2700）。
 ///
@@ -7761,36 +7895,65 @@ fn packaged_context_ready_timeout(
 ) -> std::time::Duration {
     let floor = PACKAGED_CONTEXT_READY_MIN_WAIT.max(std::time::Duration::from_secs(15));
     if port_ready_in_host == Some(true) {
-        return PACKAGED_CONTEXT_READY_TIMEOUT.max(floor);
+        return PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT.max(floor);
     }
     PACKAGED_CONTEXT_READY_TIMEOUT
         .saturating_sub(activation_elapsed)
         .max(floor)
 }
 
-/// 超时后做一次轻量脱敏 `/json` 探查摘要（只记 target type 与不含 query/fragment 的 URL 前缀），
-/// 便于排查 `PORT_READY=1` 但 CDP 页面仍未就绪的环境差异（issue #3559）。
-#[cfg(windows)]
-async fn packaged_context_timeout_cdp_summary(debug_port: u16) -> serde_json::Value {
-    match crate::cdp::list_targets(debug_port).await {
-        Ok(targets) => {
-            let items: Vec<serde_json::Value> = targets
-                .into_iter()
-                .take(8)
-                .map(|target| {
-                    let sanitized_url = reqwest::Url::parse(target.url.trim())
-                        .map(|url| format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path()))
-                        .unwrap_or_else(|_| target.url.split('?').next().unwrap_or("").to_string());
-                    serde_json::json!({
-                        "type": target.target_type,
-                        "url": sanitized_url,
-                        "has_ws": target.web_socket_debugger_url.as_deref().is_some_and(|u| !u.is_empty()),
-                    })
+/// 解析超时后的 `/json` 目标列表：若已存在可注入的 Codex / ChatGPT 主页面且 WebSocket 合法，
+/// 仍认定就绪（避免压线超时或探针差异造成假失败，#3559）；同时生成脱敏诊断摘要。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn packaged_context_cdp_probe_outcome(
+    targets: &[crate::cdp::CdpTarget],
+    debug_port: u16,
+) -> (bool, serde_json::Value) {
+    let recovered = crate::cdp::pick_injectable_codex_page_target(targets)
+        .ok()
+        .and_then(|target| target.web_socket_debugger_url)
+        .is_some_and(|url| crate::cdp::validate_cdp_websocket_url(&url, debug_port).is_ok());
+    let items: Vec<serde_json::Value> = targets
+        .iter()
+        .take(8)
+        .map(|target| {
+            let parsed = reqwest::Url::parse(target.url.trim()).ok();
+            let sanitized_url = parsed
+                .as_ref()
+                .map(|url| {
+                    format!(
+                        "{}://{}{}",
+                        url.scheme(),
+                        url.host_str().unwrap_or(""),
+                        url.path()
+                    )
                 })
-                .collect();
-            serde_json::json!({ "ok": true, "targets": items })
-        }
-        Err(error) => serde_json::json!({ "ok": false, "error": format!("{error:#}") }),
+                .unwrap_or_else(|| target.url.split('?').next().unwrap_or("").to_string());
+            let has_query = parsed.as_ref().is_some_and(|url| url.query().is_some());
+            serde_json::json!({
+                "type": target.target_type,
+                "url": sanitized_url,
+                "has_query": has_query,
+                "has_ws": target.web_socket_debugger_url.as_deref().is_some_and(|u| !u.is_empty()),
+            })
+        })
+        .collect();
+    (
+        recovered,
+        serde_json::json!({ "ok": true, "matched": recovered, "targets": items }),
+    )
+}
+
+/// 超时后做一次轻量脱敏 `/json` 探查（只记 target type、是否含 query 与不含 query/fragment 的 URL 前缀），
+/// 若已发现合法可注入页面则直接回收为就绪（issue #3559）。
+#[cfg(windows)]
+async fn packaged_context_timeout_cdp_probe(debug_port: u16) -> (bool, serde_json::Value) {
+    match crate::cdp::list_targets(debug_port).await {
+        Ok(targets) => packaged_context_cdp_probe_outcome(&targets, debug_port),
+        Err(error) => (
+            false,
+            serde_json::json!({ "ok": false, "error": format!("{error:#}") }),
+        ),
     }
 }
 
@@ -7871,7 +8034,7 @@ async fn launch_packaged_main_in_package_context(
         std::time::Duration::from_millis(activation.elapsed_ms),
         activation.port_ready_in_host,
     );
-    let ready = tokio::task::spawn_blocking(move || {
+    let mut ready = tokio::task::spawn_blocking(move || {
         crate::packaged_launch::wait_for_instance_ready(debug_port, ready_timeout)
     })
     .await
@@ -7879,7 +8042,11 @@ async fn launch_packaged_main_in_package_context(
     let cdp_probe_after_timeout = if ready {
         None
     } else {
-        Some(packaged_context_timeout_cdp_summary(debug_port).await)
+        let (recovered, summary) = packaged_context_timeout_cdp_probe(debug_port).await;
+        if recovered {
+            ready = true;
+        }
+        Some(summary)
     };
     let discovered_pid = if ready {
         tokio::task::spawn_blocking(move || {
@@ -8099,6 +8266,29 @@ impl PackagedBrowserBinding {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_exit_code_hex(code: u32) -> String {
+    format!("0x{code:08X}")
+}
+
+#[cfg(windows)]
+fn log_windows_codex_exit(
+    debug_port: u16,
+    process_id: Option<u32>,
+    source: &str,
+    code: Option<u32>,
+) {
+    let _ = crate::diagnostic_log::append_diagnostic_log(
+        "launcher.windows_codex_process_exited",
+        serde_json::json!({
+            "debug_port": debug_port,
+            "process_id": process_id,
+            "source": source,
+            "exit_code_hex": code.map(windows_exit_code_hex),
+        }),
+    );
+}
+
 #[cfg(windows)]
 async fn wait_for_windows_packaged_exit(
     executable: &Path,
@@ -8109,6 +8299,7 @@ async fn wait_for_windows_packaged_exit(
 ) -> anyhow::Result<()> {
     use crate::windows_integration::{TrackedWindowsProcess, capture_debug_listener};
     let mut tracked = identity.process;
+    let mut exit_logged = false;
     let mut browser = PackagedBrowserBinding {
         initial_id: identity.browser_id,
         replaced: false,
@@ -8181,7 +8372,18 @@ async fn wait_for_windows_packaged_exit(
             }
         }
         let process_alive = if let Some(process) = &tracked {
-            Some(process.is_alive()?)
+            let alive = process.is_alive()?;
+            // 确认实际监听进程退出就留证，不等 10 秒宽限，也不用中转进程的退出码代替（#3362）。
+            if !alive && !exit_logged {
+                log_windows_codex_exit(
+                    debug_port,
+                    Some(process.process_id),
+                    "packaged_listener",
+                    process.exit_code().ok().flatten(),
+                );
+                exit_logged = true;
+            }
+            Some(alive)
         } else if browser.replaced {
             Some(false)
         } else {
@@ -8454,7 +8656,7 @@ pub fn injection_document_scripts(helper_port: u16) -> Vec<String> {
 /// 往已选中的可注入页面装一次桥接。注入脚本由调用方构建并复用，见 [`retry_injection`]。
 async fn try_inject(
     debug_port: u16,
-    _helper_port: u16,
+    helper_port: u16,
     new_document_scripts: &[String],
 ) -> anyhow::Result<()> {
     let targets = crate::cdp::list_targets(debug_port).await?;
@@ -8463,10 +8665,14 @@ async fn try_inject(
         .web_socket_debugger_url
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("selected CDP target has no websocket URL"))?;
-    let ctx = crate::routes::BridgeContext::core(Arc::new(crate::routes::CoreRuntimeService::new(
-        debug_port,
-        StatusStore::default(),
-    )));
+    let mut scripts = injection_document_scripts(helper_port);
+    // 与 `apps/codex-plus-launcher` 对齐：core 侧重注入也挂上用户脚本启动器，
+    // 避免页面重注入后缺失 `__codexPlusUserScriptsBootstrap` 导致热重载报错（#3559）。
+    scripts.push(crate::user_scripts::BOOTSTRAP_SCRIPT.to_string());
+    let runtime = crate::routes::CoreRuntimeService::new(debug_port, StatusStore::default())
+        .with_user_scripts(crate::user_scripts::default_user_script_manager())
+        .with_websocket_url(websocket_url);
+    let ctx = crate::routes::BridgeContext::core(Arc::new(runtime)).with_helper_port(helper_port);
     crate::bridge::install_bridge(
         websocket_url,
         crate::bridge::BRIDGE_BINDING_NAME,
@@ -8835,15 +9041,78 @@ pub fn build_macos_cleanup_command(
     ])
 }
 
+const CHATGPT_COMPAT_SPKI_ARG_PREFIX: &str = "--ignore-certificate-errors-spki-list=";
+
 pub fn select_macos_debug_launch_action(
     app_running: bool,
     codex_cdp_available: bool,
 ) -> MacosDebugLaunchAction {
-    match (app_running, codex_cdp_available) {
-        (false, _) => MacosDebugLaunchAction::LaunchNew,
-        (true, true) => MacosDebugLaunchAction::ReuseRunningDebugApp,
-        (true, false) => MacosDebugLaunchAction::RestartRunningApp,
+    select_macos_debug_launch_action_with_compat(app_running, codex_cdp_available, true)
+}
+
+/// 考虑虚拟登录（ChatGPT 兼容服务）环境一致性后的 macOS 启动决策：
+/// 即使旧实例已开着调试端口，只要虚拟登录开关或证书指纹与当前预期不一致，
+/// `open -W -a` 不会把新的 `--env` / `--args` 注入运行中进程，必须先退出再重启。
+pub(crate) fn select_macos_debug_launch_action_with_compat(
+    app_running: bool,
+    codex_cdp_available: bool,
+    compat_args_match: bool,
+) -> MacosDebugLaunchAction {
+    match (app_running, codex_cdp_available, compat_args_match) {
+        (false, _, _) => MacosDebugLaunchAction::LaunchNew,
+        (true, true, true) => MacosDebugLaunchAction::ReuseRunningDebugApp,
+        (true, _, _) => MacosDebugLaunchAction::RestartRunningApp,
     }
+}
+
+/// 根据 `ps -ax -o args=` 的进程命令行判断目标 `.app` 的主实例是否带着预期的虚拟登录证书参数。
+/// 未找到主进程行时返回 `true`（保守不误杀）。
+pub(crate) fn macos_process_lines_match_compat_spki(
+    app_dir: &Path,
+    process_lines: &str,
+    expected_spki_arg: Option<&str>,
+) -> bool {
+    let prefix = format!(
+        "{}/Contents/MacOS/",
+        app_dir.to_string_lossy().trim_end_matches('/')
+    );
+    let Some(main_line) = process_lines.lines().map(str::trim).find(|line| {
+        line.starts_with(&prefix)
+            && !line.contains(" --type=")
+            && !line.contains(" --user-data-dir=")
+    }) else {
+        return true;
+    };
+    match expected_spki_arg {
+        Some(expected) => main_line.contains(expected),
+        None => !main_line.contains(CHATGPT_COMPAT_SPKI_ARG_PREFIX),
+    }
+}
+
+async fn macos_running_app_matches_compat_requirement(
+    app_dir: &Path,
+    expected_spki_arg: Option<&str>,
+) -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-ax", "-o", "args="])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    macos_process_lines_match_compat_spki(
+        app_dir,
+        &String::from_utf8_lossy(&output.stdout),
+        expected_spki_arg,
+    )
 }
 
 async fn run_macos_cleanup_command(
@@ -9264,6 +9533,7 @@ mod tests {
         };
         trace.bind_upstream_model(&serde_json::json!({"model":"after-middleware"}));
         let mut upstream = crate::protocol_proxy::UpstreamProxyResponse {
+            web_search_context: None,
             status_code: 200,
             is_stream: true,
             content_type: "text/event-stream".to_string(),
@@ -9635,6 +9905,13 @@ mod tests {
     }
 
     #[test]
+    fn windows_exit_code_matches_event_viewer_even_for_signed_child_status() {
+        let child_status = 0xc000_0409_u32 as i32;
+        assert_eq!(windows_exit_code_hex(child_status as u32), "0xC0000409");
+        assert_eq!(windows_exit_code_hex(0), "0x00000000");
+    }
+
+    #[test]
     fn packaged_launcher_exits_after_bounded_continuous_absence() {
         let now = std::time::Instant::now();
         let mut grace = PackagedExitGrace::default();
@@ -9794,19 +10071,37 @@ mod tests {
 
     #[test]
     fn packaged_context_ready_timeout_gives_full_budget_when_host_confirmed_port() {
-        // 宿主确认端口可连接（PORT_READY=1）时不扣激活耗时：CDP 就绪与 TCP 可连接
-        // 是不同判据，等待窗口被压到 15 秒会把带端口启动的实例误判失败（issue #3559）。
+        // 宿主确认端口可连接（PORT_READY=1）时不扣激活耗时且给足 60 秒渲染宽限：
+        // CDP 页面就绪与 TCP 可连接是不同判据，慢机冷启动可能超过 30 秒（issue #3559）。
         let timeout = packaged_context_ready_timeout(
             PACKAGED_CONTEXT_READY_TIMEOUT - std::time::Duration::from_secs(1),
             Some(true),
         );
-        assert_eq!(timeout, PACKAGED_CONTEXT_READY_TIMEOUT);
+        assert_eq!(timeout, PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT);
 
         let long_host_wait = packaged_context_ready_timeout(
             PACKAGED_CONTEXT_READY_TIMEOUT + std::time::Duration::from_secs(30),
             Some(true),
         );
-        assert_eq!(long_host_wait, PACKAGED_CONTEXT_READY_TIMEOUT);
+        assert_eq!(
+            long_host_wait,
+            PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn packaged_context_cdp_probe_recovers_when_injectable_target_is_present() {
+        let targets = vec![crate::cdp::CdpTarget {
+            id: "main".to_string(),
+            target_type: "page".to_string(),
+            title: "ChatGPT".to_string(),
+            url: "app://-/index.html?hostId=local".to_string(),
+            web_socket_debugger_url: Some("ws://127.0.0.1:9229/devtools/page/main".to_string()),
+        }];
+        let (recovered, summary) = packaged_context_cdp_probe_outcome(&targets, 9229);
+        assert!(recovered);
+        assert_eq!(summary["matched"], true);
+        assert_eq!(summary["targets"][0]["has_query"], true);
     }
 
     #[test]
@@ -11462,11 +11757,42 @@ mod tests {
 
 #[cfg(test)]
 mod proxy_stream_tests {
-    use super::{forward_protocol_proxy_stream, non_stream_body_to_responses};
+    use super::{
+        forward_protocol_proxy_stream, non_stream_body_to_responses,
+        upstream_stream_idle_timeout_for_settings,
+    };
     use crate::protocol_proxy::UpstreamWireApi;
     use serde_json::Value;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn upstream_stream_idle_timeout_uses_normalized_settings_boundaries() {
+        let defaults = crate::settings::BackendSettings::default();
+        assert_eq!(
+            upstream_stream_idle_timeout_for_settings(&defaults),
+            Duration::from_secs(300)
+        );
+
+        let mut settings = defaults.clone();
+        settings.upstream_stream_idle_timeout_secs = 1;
+        assert_eq!(
+            upstream_stream_idle_timeout_for_settings(&settings),
+            Duration::from_secs(30)
+        );
+        settings.upstream_stream_idle_timeout_secs = 36_000;
+        assert_eq!(
+            upstream_stream_idle_timeout_for_settings(&settings),
+            Duration::from_secs(3_600)
+        );
+    }
+
+    #[path = "common.rs"]
+    mod common;
+    #[path = "helpers.rs"]
+    mod helpers;
+    #[path = "web_search.rs"]
+    mod web_search;
 
     async fn forward_fixture(
         body: &str,
@@ -11588,6 +11914,27 @@ mod proxy_stream_tests {
     }
 
     #[tokio::test]
+    async fn upstream_chunk_reader_enforces_idle_timeout_without_changing_eof_behavior() {
+        let mut pending = futures_util::stream::pending::<Result<Vec<u8>, reqwest::Error>>();
+        let error = super::next_upstream_chunk(&mut pending, Duration::from_millis(10))
+            .await
+            .expect("idle timeout is a stream failure, not EOF")
+            .expect_err("pending stream must time out");
+        assert!(error.contains("空闲超时"), "{error}");
+
+        let mut ready = futures_util::stream::iter([Ok::<_, reqwest::Error>(b"chunk".to_vec())]);
+        assert_eq!(
+            super::next_upstream_chunk(&mut ready, Duration::from_secs(1)).await,
+            Some(Ok(b"chunk".to_vec()))
+        );
+        assert_eq!(
+            super::next_upstream_chunk(&mut ready, Duration::from_secs(1)).await,
+            None,
+            "a normally completed stream still reports EOF"
+        );
+    }
+
+    #[tokio::test]
     async fn chat_usage_keeps_explicit_zero_in_logs_without_changing_wire_format() {
         for cached in [None, Some(0), Some(7)] {
             let mut usage = serde_json::json!({"prompt_tokens": 10, "completion_tokens": 2});
@@ -11703,11 +12050,12 @@ mod proxy_stream_tests {
                 "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
             ),
         ] {
-            let log = super::ProxyRequestLog::begin("POST", "/responses", None, None);
+            let mut log = super::ProxyRequestLog::begin("POST", "/responses", None, None);
+            let live_request_id = log.entry.id.clone();
             let snapshot = || {
                 crate::request_log::running_requests()
                     .into_iter()
-                    .find(|row| row.id == log.entry.id)
+                    .find(|row| row.id == live_request_id)
                     .unwrap()
             };
             let mut first = None;
@@ -11764,8 +12112,9 @@ mod proxy_stream_tests {
                 None,
                 None,
                 false,
-                Some(&log.entry.id),
+                Some(&live_request_id),
                 &mut final_usage,
+                &mut log,
             );
             tokio::pin!(forward);
             send_body.send(()).unwrap();
@@ -11779,14 +12128,13 @@ mod proxy_stream_tests {
                 "不能等转发返回才发布首字"
             );
             assert_eq!(generating.phase.as_deref(), Some("generating"));
-            crate::request_log::update_running_first_token(&log.entry.id);
+            crate::request_log::update_running_first_token(&live_request_id);
             assert_eq!(snapshot().first_token_ms, generating.first_token_ms);
             finish_stream.send(()).unwrap();
-            let (_, _, _, first_output_at_ms) =
-                tokio::time::timeout(Duration::from_secs(2), forward)
-                    .await
-                    .unwrap()
-                    .unwrap();
+            let (_, _, first_output_at_ms) = tokio::time::timeout(Duration::from_secs(2), forward)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(first_output_at_ms.is_some());
             upstream.await.unwrap();
         }
@@ -12165,5 +12513,60 @@ mod injection_budget_tests {
                 "no_proxy=localhost,127.0.0.1,::1",
             ]
         );
+    }
+
+    #[test]
+    fn macos_debug_launch_restarts_when_running_app_compat_state_mismatches() {
+        assert_eq!(
+            super::select_macos_debug_launch_action_with_compat(true, true, true),
+            super::MacosDebugLaunchAction::ReuseRunningDebugApp
+        );
+        assert_eq!(
+            super::select_macos_debug_launch_action_with_compat(true, true, false),
+            super::MacosDebugLaunchAction::RestartRunningApp
+        );
+        assert_eq!(
+            super::select_macos_debug_launch_action_with_compat(false, false, false),
+            super::MacosDebugLaunchAction::LaunchNew
+        );
+    }
+
+    #[test]
+    fn macos_process_lines_detect_compat_spki_mismatch_on_primary_instance_only() {
+        let app_dir = std::path::Path::new("/Applications/ChatGPT.app");
+        let ps_without_compat = "\
+/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --remote-debugging-port=9229
+/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --type=renderer --remote-debugging-port=9229
+/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --user-data-dir=/tmp/multi --ignore-certificate-errors-spki-list=abc=
+";
+        assert!(!super::macos_process_lines_match_compat_spki(
+            app_dir,
+            ps_without_compat,
+            Some("--ignore-certificate-errors-spki-list=abc="),
+        ));
+        assert!(super::macos_process_lines_match_compat_spki(
+            app_dir,
+            ps_without_compat,
+            None,
+        ));
+
+        let ps_with_compat = "\
+/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --remote-debugging-port=9229 --ignore-certificate-errors-spki-list=abc=
+";
+        assert!(super::macos_process_lines_match_compat_spki(
+            app_dir,
+            ps_with_compat,
+            Some("--ignore-certificate-errors-spki-list=abc="),
+        ));
+        assert!(!super::macos_process_lines_match_compat_spki(
+            app_dir,
+            ps_with_compat,
+            Some("--ignore-certificate-errors-spki-list=xyz="),
+        ));
+        assert!(!super::macos_process_lines_match_compat_spki(
+            app_dir,
+            ps_with_compat,
+            None,
+        ));
     }
 }

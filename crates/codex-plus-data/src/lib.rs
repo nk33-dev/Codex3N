@@ -2,6 +2,7 @@ pub mod backup;
 pub mod claude_sessions;
 pub mod markdown;
 pub mod provider_sync;
+pub mod retention_state;
 pub mod session_health;
 pub mod session_index_repair;
 mod session_index_scan;
@@ -16,7 +17,10 @@ pub use session_index_repair::{
     SessionIndexRepairReport, load_session_index_repair_report, repair_session_index,
 };
 
-pub use backup::BackupStore;
+pub use backup::{
+    BackupFileSource, BackupStore, BackupTokenInspection, preflight_retention_disk_space,
+};
+pub use codex_plus_core::session_sources::SessionSourceGroupSummary;
 pub use markdown::{MarkdownExportService, export_markdown_from_paths};
 pub use provider_sync::{
     ProviderSyncAudit, ProviderSyncDatabaseOutcome, ProviderSyncLifecycleGuard,
@@ -33,10 +37,19 @@ pub use provider_sync::{
     run_remote_control_session_finalization_for_thread_with_target,
     try_acquire_provider_sync_lifecycle_guard, validate_provider_sync_target,
 };
+pub use retention_state::{
+    MAX_RETENTION_RECORDS, RETENTION_STATE_VERSION, RetentionRecord, RetentionRecordStatus,
+    RetentionState, RetentionStateStore, SweepStatus, SweepSummary, UndoInspection,
+    UndoPartInspection, UndoStatus,
+};
 pub use session_relocate::{
     SessionRelocationItem, SessionRelocationPlan, SessionRelocationReport,
     SessionRelocationRequest, SessionRelocationRoot, apply_session_relocation,
     plan_session_relocation,
+};
+pub use storage::session_retention::{
+    RetentionSweepLimits, inspect_retention_undo, reconcile_pending_retention_records,
+    run_retention_sweep, undo_retention_record,
 };
 pub use storage::{
     LocalSession, LocalSessionFilter, LocalSessionPage, LocalSessionPager, SQLiteStorageAdapter,

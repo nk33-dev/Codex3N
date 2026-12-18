@@ -100,7 +100,7 @@ fn configured_client(
         .filter(|_| !loopback)
         .map(reqwest::Proxy::all)
         .transpose()?
-        .map(|proxy| proxy.no_proxy(reqwest::NoProxy::from_env()));
+        .map(|proxy| proxy.no_proxy(no_proxy_with_loopback()));
     pooled_with(key, |user_agent| {
         let mut builder = reqwest::Client::builder();
         if let Some(timeout) = connect {
@@ -215,6 +215,13 @@ pub(crate) fn apply_configured_ca_certificate(
         reqwest::Certificate::from_pem(&pem).context("CODEX_CA_CERTIFICATE 不是有效的 PEM 证书")?,
     );
     Ok(builder)
+}
+
+fn no_proxy_with_loopback() -> Option<reqwest::NoProxy> {
+    let inherited = std::env::var("NO_PROXY")
+        .or_else(|_| std::env::var("no_proxy"))
+        .unwrap_or_default();
+    reqwest::NoProxy::from_string(&crate::proxy::codex_launch_no_proxy_from(&inherited, None))
 }
 
 fn resolved_proxy(profile_id: Option<&str>, url: Option<&str>) -> Option<String> {
@@ -333,6 +340,34 @@ pub fn client_for_relay_url(
     )
 }
 
+pub(crate) fn protocol_proxy_client_for_relay(
+    user_agent: &str,
+    relay: &crate::settings::RelayProfile,
+) -> anyhow::Result<reqwest::Client> {
+    protocol_proxy_client_for_relay_url(
+        user_agent,
+        relay,
+        relay_proxy_target_url(relay).unwrap_or(&relay.base_url),
+    )
+}
+
+pub(crate) fn protocol_proxy_client_for_relay_url(
+    user_agent: &str,
+    relay: &crate::settings::RelayProfile,
+    target_url: &str,
+) -> anyhow::Result<reqwest::Client> {
+    let local = url_targets_loopback(target_url);
+    configured_client(
+        local,
+        user_agent,
+        (!local)
+            .then(|| resolved_relay_proxy(relay, Some(target_url)))
+            .flatten(),
+        crate::settings::configured_upstream_connect_timeout(),
+        None,
+    )
+}
+
 pub fn proxied_client_for_relay(
     user_agent: &str,
     relay: &crate::settings::RelayProfile,
@@ -392,7 +427,7 @@ pub fn build_with_relay_proxy(
     let builder = match proxy {
         Some(proxy) if crate::relay_proxy::is_direct_proxy(proxy) => builder.no_proxy(),
         Some(proxy) => {
-            let no_proxy = reqwest::NoProxy::from_env()
+            let no_proxy = no_proxy_with_loopback()
                 .or_else(|| reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
             builder.proxy(
                 reqwest::Proxy::all(proxy)

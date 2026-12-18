@@ -1566,19 +1566,11 @@ async fn install_bridge_transport(
         json!({ "generation": generation.id }),
     );
 
-    if recovery_script.is_none() {
-        if let Err(error) = native_fast::install(websocket_url, generation.clone()).await {
-            let _ = crate::diagnostic_log::append_diagnostic_log(
-                "bridge.native_fast_interceptor_failed",
-                json!({ "message": error.to_string() }),
-            );
-        }
-        spawn_app_server_client_capture(websocket_url, generation.clone());
-    }
-
+    let binding_generation = generation.clone();
     let mut pending_calls = FuturesUnordered::new();
     session.enqueue_binding_calls(&mut pending_calls);
     let task = tokio::spawn(async move {
+        let generation = binding_generation;
         loop {
             if !bridge_generation_is_current(&generation) {
                 let _ = crate::diagnostic_log::append_diagnostic_log(
@@ -1625,6 +1617,17 @@ async fn install_bridge_transport(
         release_bridge_generation(&generation);
     });
 
+    if recovery_script.is_none() && bridge_generation_is_current(&generation) {
+        if let Err(error) = native_fast::install(websocket_url, generation.clone()).await {
+            let _ = crate::diagnostic_log::append_diagnostic_log(
+                "bridge.native_fast_interceptor_failed",
+                json!({ "message": error.to_string() }),
+            );
+        }
+        if bridge_generation_is_current(&generation) {
+            spawn_app_server_client_capture(websocket_url, generation);
+        }
+    }
     Ok(task)
 }
 

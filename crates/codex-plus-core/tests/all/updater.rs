@@ -34,7 +34,8 @@ fn release_for(version: &str, asset_name: &str, asset_url: &str) -> Release {
         asset_name: Some(asset_name.to_string()),
         asset_url: Some(asset_url.to_string()),
         asset_sha256: None,
-        sha256sums_url: None,
+        checksums_url: None,
+        prerelease: false,
     }
 }
 
@@ -94,7 +95,7 @@ fn github_payload_selects_platform_installer() {
 
     assert_eq!(release.version, "v1.0.9");
     assert_eq!(release.asset_sha256, None);
-    assert_eq!(release.sha256sums_url, None);
+    assert_eq!(release.checksums_url, None);
     if cfg!(windows) {
         assert_eq!(
             release.asset_name.as_deref(),
@@ -131,7 +132,7 @@ fn github_payload_reads_asset_digest_field() {
     .unwrap();
 
     assert_eq!(
-        release.sha256sums_url.as_deref(),
+        release.checksums_url.as_deref(),
         Some("https://example.test/SHA256SUMS.txt")
     );
     if cfg!(windows) {
@@ -200,7 +201,7 @@ fn latest_json_payload_reads_sha256_and_digest_fields() {
     .unwrap();
 
     assert_eq!(
-        release.sha256sums_url.as_deref(),
+        release.checksums_url.as_deref(),
         Some("https://example.test/SHA256SUMS.txt")
     );
     if cfg!(windows) {
@@ -912,7 +913,8 @@ fn downloaded_installer_requires_complete_marker_with_matching_size() {
         asset_name: Some("pkg.dmg".to_string()),
         asset_url: Some("https://example.test/pkg.dmg".to_string()),
         asset_sha256: None,
-        sha256sums_url: None,
+        checksums_url: None,
+        prerelease: false,
     };
     // 还没下：不算下好。
     assert!(codex_plus_core::update::downloaded_installer(&release, dir.path()).is_none());

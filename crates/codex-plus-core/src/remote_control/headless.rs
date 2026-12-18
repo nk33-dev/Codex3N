@@ -1,7 +1,6 @@
 //! 后台执行：让侧车 app-server 自己跑一轮，桌面窗口不用切过去。
 //!
-//! 为什么需要：「跟随桌面」这条路必须由桌面窗口持有会话，网页发消息就得让桌面打开它，
-//! 用户正在桌面看别的会话时会被打断。这里用侧车 app-server（`thread/resume` + `turn/start`）在后台跑，
+//! 桌面离线或旧版桌面没有持有会话时，用侧车 app-server（`thread/resume` + `turn/start`）在后台跑，
 //! 桌面保持原样；审批、提问挂在视图的 `requests` 上，网页回答后经 `respond_server_request` 交回。
 //!
 //! 写锁只在跑的时候持有：开一轮前 `thread/resume` 拿锁，这一轮结束（且没有待处理的请求）后放锁，
@@ -19,15 +18,14 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 
 use super::follower::{
-    SettingsChange, permission_mode_of, permission_preset, turn_error, view_item,
+    SettingsChange, VIEW_TURN_LIMIT, history_turn, normalize_service_tier, permission_mode_of,
+    permission_preset,
 };
 use super::sidecar::Sidecar;
 
 /// 一轮跑完后等多久放锁：给网页留出读完最后几条推送的时间，也避免连发两条时反复拿锁放锁。
 const RELEASE_AFTER_TURN: Duration = Duration::from_millis(800);
 const TURN_START_TIMEOUT: Duration = Duration::from_secs(60);
-/// 视图里最多带多少轮（取最近的）。
-const VIEW_TURN_LIMIT: usize = 40;
 
 #[derive(Default)]
 struct SessionState {
@@ -35,6 +33,7 @@ struct SessionState {
     cwd: String,
     model: Option<String>,
     effort: Option<String>,
+    service_tier: Option<String>,
     /// None：还没拿过锁，不知道会话当前的权限（网页显示「沿用会话设置」）。
     permission_mode: Option<String>,
     runtime: &'static str,
@@ -108,8 +107,23 @@ impl HeadlessSession {
         self.changed.subscribe()
     }
 
+    /// 侧车已有写锁、审批或尚未应用的选项时，不把同一会话交给另一个执行器。
+    pub(super) async fn owns_work(&self) -> bool {
+        let state = self.state.lock().await;
+        self.is_alive()
+            && (self.is_holding()
+                || state.runtime == "active"
+                || !state.requests.is_empty()
+                || state.pending != SettingsChange::default())
+    }
+
     pub async fn is_running(&self) -> bool {
         self.state.lock().await.runtime == "active"
+    }
+
+    pub(super) async fn earlier(&self, before: &str) -> anyhow::Result<Value> {
+        let state = self.state.lock().await;
+        super::follower::earlier_page(&state.turns.iter().collect::<Vec<_>>(), before)
     }
 
     pub async fn view(&self) -> Value {
@@ -127,18 +141,13 @@ impl HeadlessSession {
             "controls": {
                 "model": state.pending.model.clone().or_else(|| state.model.clone()),
                 "effort": match &state.pending.effort { Some(effort) => effort.clone(), None => state.effort.clone() },
+                "serviceTier": match &state.pending.service_tier { Some(tier) => tier.clone(), None => state.service_tier.clone() },
                 "permissionMode": state.pending.permission_mode.clone().or_else(|| state.permission_mode.clone()),
                 "collaborationMode": "default",
             },
             "truncatedTurns": skip,
             "tokenUsage": state.token_usage,
-            "turns": state.turns.iter().skip(skip).map(|turn| json!({
-                "turnId": turn.get("id").or_else(|| turn.get("turnId")),
-                "status": turn.get("status"),
-                "error": turn_error(turn.get("error")),
-                "startedAtMs": turn.get("startedAt").and_then(Value::as_i64).map(|seconds| seconds * 1000),
-                "items": turn.get("items").and_then(Value::as_array).map(|items| items.iter().map(view_item).collect::<Vec<_>>()).unwrap_or_default(),
-            })).collect::<Vec<_>>(),
+            "turns": state.turns.iter().skip(skip).map(history_turn).collect::<Vec<_>>(),
             "requests": state.requests,
         })
     }
@@ -161,6 +170,9 @@ impl HeadlessSession {
         }
         if let Some(effort) = &change.effort {
             state.pending.effort = Some(effort.clone());
+        }
+        if let Some(service_tier) = &change.service_tier {
+            state.pending.service_tier = Some(service_tier.clone());
         }
         if let Some(mode) = &change.permission_mode {
             state.pending.permission_mode = Some(mode.clone());
@@ -208,6 +220,9 @@ impl HeadlessSession {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or(state.effort.take());
+        state.service_tier =
+            normalize_service_tier(resumed.get("serviceTier").and_then(Value::as_str))
+                .or(state.service_tier.take());
         let settings = json!({
             "sandboxPolicy": resumed.get("sandbox"),
             "approvalPolicy": resumed.get("approvalPolicy"),
@@ -230,6 +245,9 @@ impl HeadlessSession {
         }
         if let Some(Some(effort)) = &pending.effort {
             params["effort"] = json!(effort);
+        }
+        if let Some(service_tier) = &pending.service_tier {
+            params["serviceTier"] = json!(service_tier);
         }
         if let Some(preset) = pending
             .permission_mode
@@ -268,6 +286,9 @@ impl HeadlessSession {
         }
         if let Some(effort) = pending.effort {
             state.effort = effort;
+        }
+        if let Some(service_tier) = pending.service_tier {
+            state.service_tier = service_tier;
         }
         if let Some(mode) = pending.permission_mode {
             state.permission_mode = Some(mode);
@@ -332,6 +353,7 @@ impl HeadlessSession {
     /// 不再使用：放锁并标记失效。
     pub async fn stop(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        self.changed.send_modify(|version| *version += 1);
         let _lifecycle = self.lifecycle.lock().await;
         let _ = self.release().await;
     }
@@ -560,6 +582,11 @@ fn refresh_from_thread(state: &mut SessionState, thread: &Value) {
     }
     if let Some(effort) = thread.get("reasoningEffort").and_then(Value::as_str) {
         state.effort = Some(effort.to_string());
+    }
+    if let Some(service_tier) =
+        normalize_service_tier(thread.get("serviceTier").and_then(Value::as_str))
+    {
+        state.service_tier = Some(service_tier);
     }
     if let Some(turns) = thread.get("turns").and_then(Value::as_array) {
         state.turns = turns.clone();

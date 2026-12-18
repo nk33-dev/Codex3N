@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import {
   enhancementCatalog,
@@ -9,6 +10,8 @@ import {
   enhancementGroup,
   enhancementGroupAnchorId,
   enhancementItem,
+  findEnhancementDataSetting,
+  isEnhancementItemVisible,
   managerBuiltinCards,
   managerBuiltinGroups,
   managerGroupItems,

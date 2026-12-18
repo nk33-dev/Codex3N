@@ -8,6 +8,10 @@ test("existing settings links open their complete enhancement configuration", ()
     assert.deepEqual(managerNavigationDestination(intent), { route: "enhance", section });
     assert.deepEqual(intent, { page: "settings", section });
   }
+  // fork 的服务端 Web 搜索也属于增强页分节；上游结构只保留页面路由，不返回分节。
+  const webSearch = { page: "settings", section: "webSearch" } as const;
+  assert.deepEqual(managerNavigationDestination(webSearch), { route: "gateway" });
+  assert.deepEqual(webSearch, { page: "settings", section: "webSearch" });
 });
 
 test("enhancement links preserve the requested section", () => {
@@ -15,13 +19,28 @@ test("enhancement links preserve the requested section", () => {
   for (const section of ["stepwise", "dictation"] as const) {
     assert.deepEqual(managerNavigationDestination({ page: "enhance", section }), { route: "enhance", section });
   }
+  assert.deepEqual(managerNavigationDestination({ page: "enhance", section: "webSearch" }), { route: "gateway" });
 });
 
 test("ordinary manager settings links still open settings", () => {
   assert.deepEqual(managerNavigationDestination({ page: "settings" }), { route: "settings", section: null });
 });
 
-test("plugin market navigation opens its own page without an enhancement section", () => {
+test("pending provider recovery opens session maintenance", () => {
+  assert.deepEqual(managerNavigationDestination({ page: "sessions" }), { route: "sessions", section: null });
+});
+
+test("侧栏发布只把目标包交给拓展页的确认框", () => {
+  assert.deepEqual(managerNavigationDestination({ page: "userScripts", section: "publish:my-notes" }), { route: "userScripts", section: null, publishId: "my-notes" });
+  assert.deepEqual(managerNavigationDestination({ page: "userScripts" }), { route: "userScripts", section: null });
+});
+
+test("plugin market navigation opens its own page", () => {
   assert.deepEqual(managerNavigationDestination({ page: "pluginMarket" }), { route: "pluginMarket", section: null });
   assert.deepEqual(managerNavigationDestination({ page: "pluginMarket", section: "dictation" }), { route: "pluginMarket", section: null });
+});
+
+test("Codex 里的微信连接页跳到管理器的微信页", () => {
+  assert.deepEqual(managerNavigationDestination({ page: "weixin" }), { route: "weixin", section: null });
+  assert.deepEqual(managerNavigationDestination({ page: "weixin", section: "dictation" }), { route: "weixin", section: null });
 });

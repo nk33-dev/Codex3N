@@ -5796,6 +5796,34 @@ fn uninstall_cleanup_without_config_is_noop() {
 }
 
 #[test]
+fn clear_relay_config_preserves_unrelated_custom_loopback_overrides() {
+    for url in [
+        "http://127.0.0.1:15721/v1",
+        "http://127.0.0.1:15721/gw/codex/v1",
+        "http://[::1]:15721/custom",
+        "https://localhost:15721/custom/backend-api",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!("openai_base_url = '{url}'\nchatgpt_base_url = '{url}'\n"),
+        )
+        .unwrap();
+        clear_relay_config_to_home(home.path()).unwrap();
+        let config: toml::Value = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        assert_eq!(
+            config.get("openai_base_url").and_then(toml::Value::as_str),
+            Some(url)
+        );
+        assert_eq!(
+            config.get("chatgpt_base_url").and_then(toml::Value::as_str),
+            Some(url)
+        );
+    }
+}
+
+#[test]
 fn clear_relay_config_removes_only_managed_openai_base_url() {
     let managed = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -5826,6 +5854,30 @@ base_url = "https://relay.example/v1"
     clear_relay_config_to_home(custom.path()).unwrap();
     let config = std::fs::read_to_string(custom.path().join("config.toml")).unwrap();
     assert!(config.contains(r#"openai_base_url = "https://user-openai.example/v1""#));
+
+    let foreign_loopback = tempfile::tempdir().unwrap();
+    std::fs::write(
+        foreign_loopback.path().join("config.toml"),
+        r#"openai_base_url = "http://127.0.0.1:3425/backend-api/codex"
+chatgpt_base_url = "https://localhost:57322/backend-api/"
+model_provider = "custom"
+
+[model_providers.custom]
+base_url = "http://127.0.0.1:3425/v1"
+
+[model_providers.codex_plus_managed]
+name = "OpenAI"
+wire_api = "responses"
+requires_openai_auth = true
+base_url = "http://127.0.0.1:3425/backend-api/codex"
+"#,
+    )
+    .unwrap();
+    clear_relay_config_to_home(foreign_loopback.path()).unwrap();
+    let config = std::fs::read_to_string(foreign_loopback.path().join("config.toml")).unwrap();
+    assert!(!config.contains("openai_base_url"), "{config}");
+    assert!(!config.contains("chatgpt_base_url"), "{config}");
+    assert!(!config.contains("127.0.0.1:3425"), "{config}");
 }
 
 #[test]
@@ -6894,6 +6946,56 @@ base_url = "https://relay.example/v1"
 
     apply_relay_profile_files_to_home_with_context(temp.path(), &profile, "").unwrap();
     assert_eq!(read_model()["context_window"], 272_000);
+}
+
+#[test]
+fn managed_fast_catalog_honors_either_provider_opt_out_after_reapply() {
+    let _lock = crate::common::global_state_lock();
+    let home = tempfile::tempdir().unwrap();
+    let mut profile = RelayProfile {
+        id: "relay-fast".into(),
+        model: "gpt-5.5".into(),
+        model_list: "gpt-5.5[1M]".into(),
+        relay_mode: RelayMode::PureApi,
+        config_contents: r#"model = "gpt-5.5"
+model_provider = "custom"
+[model_providers.custom]
+name = "Fixture"
+base_url = "https://relay.example.test/v1"
+wire_api = "responses"
+requires_openai_auth = true
+"#
+        .into(),
+        auth_contents: r#"{"OPENAI_API_KEY":"fixture-only"}"#.into(),
+        ..RelayProfile::default()
+    };
+    for (metadata, expected) in [
+        ("{}", true),
+        (r#"{"gpt-5.5":{"service_tiers":[]}}"#, false),
+        (r#"{"gpt-5.5":{"additional_speed_tiers":[]}}"#, false),
+        (
+            r#"{"gpt-5.5":{"codex_plus_fast_support":"unsupported"}}"#,
+            false,
+        ),
+        ("{}", true),
+    ] {
+        profile.model_metadata = metadata.into();
+        apply_relay_profile_files_to_home_with_context(home.path(), &profile, "").unwrap();
+        let bytes = std::fs::read(home.path().join("model-catalogs/relay-fast.json")).unwrap();
+        let catalog: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let model = &catalog["models"][0];
+        assert_eq!(
+            model["service_tiers"][0]["id"] == "priority",
+            expected,
+            "{metadata}"
+        );
+        assert_eq!(
+            model["additional_speed_tiers"][0] == "fast",
+            expected,
+            "{metadata}"
+        );
+        assert_eq!(model["context_window"], 1_000_000);
+    }
 }
 
 #[test]
@@ -8991,7 +9093,7 @@ fn aggregate_memory_member_syncs_and_cleans_managed_memories_without_touching_us
         relay_mode: RelayMode::Aggregate,
         ..RelayProfile::default()
     };
-    let mut settings = codex_plus_core::settings::BackendSettings {
+    let settings = codex_plus_core::settings::BackendSettings {
         relay_profiles_enabled: true,
         active_relay_id: aggregate_profile.id.clone(),
         active_aggregate_relay_id: aggregate_profile.id.clone(),

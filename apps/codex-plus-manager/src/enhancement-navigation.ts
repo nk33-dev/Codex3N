@@ -2,8 +2,8 @@ export type EnhancementSection = "stepwise" | "dictation" | "promptEnhance";
 export type EnhancementTab = "rescue" | "general" | EnhancementSection;
 
 export type ManagerNavigationIntent = {
-  page: "settings" | "enhance" | "relay" | "pluginMarket" | "weixin" | "sessions";
-  section?: EnhancementSection;
+  page: "settings" | "enhance" | "relay" | "pluginMarket" | "weixin" | "sessions" | "userScripts";
+  section?: string;
 };
 
 export const ENHANCEMENT_SECTION_IDS: Record<EnhancementSection, string> = {
@@ -13,11 +13,16 @@ export const ENHANCEMENT_SECTION_IDS: Record<EnhancementSection, string> = {
 };
 
 export function managerNavigationDestination(intent: ManagerNavigationIntent): {
-  route: ManagerNavigationIntent["page"];
+  route: ManagerNavigationIntent["page"] | "gateway";
   section: EnhancementSection | null;
+  publishId?: string;
 } {
-  // 旧版悬浮球发出的 settings + section 也定位到新的增强配置页。
-  if (intent.page === "pluginMarket") return { route: "pluginMarket", section: null };
-  const section = intent.section ?? null;
+  if ((intent.page === "settings" || intent.page === "enhance") && intent.section === "webSearch") return { route: "gateway", section: null };
+  if (intent.page === "userScripts") {
+    const publishId = intent.section?.startsWith("publish:") ? intent.section.slice("publish:".length) : undefined;
+    return { route: "userScripts", section: null, ...(publishId ? { publishId } : {}) };
+  }
+  if (intent.page === "pluginMarket" || intent.page === "weixin") return { route: intent.page, section: null };
+  const section = intent.section === "stepwise" || intent.section === "dictation" || intent.section === "promptEnhance" ? intent.section : null;
   return { route: section ? "enhance" : intent.page, section };
 }

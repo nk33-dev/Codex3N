@@ -1,3 +1,4 @@
+import { defaultWebSearchSettings } from "../web-search-settings";
 import { defaultWhaleBalanceSettings } from "../whale-settings";
 import { defaultDictationSettings } from "../dictation-settings";
 import { defaultPromptEnhanceSettings } from "../prompt-enhance-settings";
@@ -26,6 +27,15 @@ export const defaultSettings: BackendSettings = {
   },
   codexExtraArgs: [],
   dictation: defaultDictationSettings(),
+  webSearch: defaultWebSearchSettings(),
+  sessionSourceRules: [],
+  sessionRetentionPolicies: [],
+  updateChannel: "",
+  updateDownloadMirror: "",
+  upstreamConnectTimeoutSecs: 5,
+  upstreamStreamIdleTimeoutSecs: 300,
+  protocolProxyAutoRetryAttemptsVersion: 1,
+  codexAppSlashSkillsBar: true,
   providerSyncEnabled: false,
   sessionIndexRepairEnabled: true,
   threadModelFollowSwitchEnabled: false,
