@@ -1272,6 +1272,10 @@ mod tests {
     /// 在随机端口真起服务，用只信任这张证书的 TLS 客户端连上去读应答。
     #[tokio::test(flavor = "multi_thread")]
     async fn server_answers_over_tls_with_the_embedded_recordings() {
+        let _guard = PROFILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        set_profile(Profile::default());
         let dir = tempfile::tempdir().unwrap();
         let cert =
             crate::remote_control::tls::ensure_certificate_at(&dir.path().join("c.json"), &[])
