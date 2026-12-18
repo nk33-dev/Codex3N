@@ -7983,6 +7983,8 @@ experimental_bearer_token = "sk-existing""#
 
     #[test]
     fn settings_store_save_load_roundtrip_preserves_aggregate_relay_settings() {
+        // 聚合供应商也会写入默认密钥，保存和读取必须用同一把测试主密钥。
+        let _secret_guard = crate::secret_store::install_test_master_key();
         let dir = temp_dir();
         let store = SettingsStore::new(dir.join("settings.json"));
         let settings = BackendSettings {

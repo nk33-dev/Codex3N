@@ -5,6 +5,7 @@ use std::fs;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{collections::HashSet, ffi::OsString};
 
 use bzip2::read::BzDecoder;
@@ -212,12 +213,34 @@ fn download_prebuilt_libs(
             let url = download_url(&archive_name);
             eprintln!("Downloading sherpa-onnx libs from {url}");
 
-            let response = ureq::builder()
-                .try_proxy_from_env(true)
-                .build()
-                .get(&url)
-                .call()
-                .map_err(|e| format!("Failed to download sherpa-onnx archive from {url}: {e}"))?;
+            let agent = ureq::builder().try_proxy_from_env(true).build();
+            let mut retries = [1, 2].into_iter();
+            let response = loop {
+                match agent.get(&url).call() {
+                    Ok(response) => break response,
+                    Err(error) => {
+                        let retryable = match &error {
+                            ureq::Error::Status(code, _) => {
+                                *code == 429 || (500..600).contains(code)
+                            }
+                            ureq::Error::Transport(_) => true,
+                        };
+                        if retryable {
+                            if let Some(seconds) = retries.next() {
+                                eprintln!(
+                                    "Sherpa ONNX archive request failed ({error}); retrying in {seconds}s"
+                                );
+                                std::thread::sleep(Duration::from_secs(seconds));
+                                continue;
+                            }
+                        }
+                        return Err(format!(
+                            "Failed to download sherpa-onnx archive from {url}: {error}"
+                        )
+                        .into());
+                    }
+                }
+            };
             let mut reader = response.into_reader();
             write_reader_atomically(&mut reader, &archive_path)?;
         }
