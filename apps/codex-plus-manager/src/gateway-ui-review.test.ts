@@ -322,7 +322,7 @@ test("本机订阅导入只接受成功响应的具名 start，保留登录状�
 test("共享供应商按公开资料填写窗口，只更新命中模型，保留其他模型、默认窗口和压缩阈值", async () => {
   const ui = gatewayUI(async () => ({ status: "ok", prices: [{ model: "m", price: { context: 128000 } }] }));
   const provider = entry("a", { models: ["m", "other"], modelWindows: { other: 64000 }, contextWindow: 32000,
-    autoCompact: { models: { m: 80 }, fallback: 75 } });
+    compaction: { modelOverridesEnabled: true, modelPercents: { m: "80%" }, percent: "75%" } });
   const calls: unknown[] = [];
   const run = async (_key: string, command: string, args: unknown) => calls.push([command, args]);
   const pool = ui.mount(ui.ProvidersView, { payload: gatewayData(provider), busy: null, run });
@@ -335,7 +335,7 @@ test("共享供应商按公开资料填写窗口，只更新命中模型，保�
   await settle();
   find(dialog(), p => p.onSubmit).props.onSubmit({ preventDefault() {} });
   assert.deepEqual(calls, [["save_gateway_provider_windows", {
-    id: "a", windows: { m: 128000, other: 64000 }, fallback: 32000, autoCompact: provider.autoCompact,
+    id: "a", windows: { m: 128000, other: 64000 }, fallback: 32000, compaction: provider.compaction,
   }]]);
 });
 
@@ -416,7 +416,7 @@ test("启动默认落在首页，统计与请求日志共用用量入口和页�
   const app = read("App.tsx");
   const start = app.indexOf("function loadInitialRoute()");
   assert.notEqual(start, -1);
-  assert.match(app.slice(start, app.indexOf("\n}", start)).trimEnd(), /return "home";$/);
+  assert.match(app.slice(start, app.indexOf("\n}", start)).trimEnd(), /return "hub";$/);
   assert.match(app, /route === "gatewayUsage" \|\| route === "requestLog" \? <UsageTabs/);
   assert.match(read("AppSidebar.tsx"), /match: \["gatewayUsage", "requestLog"\]/);
 });

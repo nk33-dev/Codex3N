@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { sameLocalSessionFilter } from "./management-model.ts";
 
 const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const start = source.indexOf("  const refreshLocalSessions = async");
@@ -12,8 +13,8 @@ function harness() {
   const requests: Array<{ request: { offset: number; query: string }; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
   const pages: number[] = [], notices: unknown[] = [], loading: boolean[] = [];
   const revision = { current: 0 }, query = { current: { query: "", archived: false } };
-  const refresh = new Function("localSessionsRevision", "localSessionFilter", "setLocalSessionsLoading", "call", "setLocalSessions", "isSuccessStatus", "showResultNotice", "showNotice", "stringifyError", "t", js + "return refreshLocalSessions;")(
-    revision, query, (value: boolean) => loading.push(value),
+  const refresh = new Function("localSessionRequest", "localSessionFilter", "setLocalSessionsLoading", "updateLocalSessionFilter", "sameLocalSessionFilter", "call", "setLocalSessions", "isSuccessStatus", "showResultNotice", "showNotice", "stringifyError", "t", js + "return refreshLocalSessions;")(
+    revision, query, (value: boolean) => loading.push(value), (value: typeof query.current) => { query.current = value; }, sameLocalSessionFilter,
     (_name: string, { request }: { request: { offset: number; query: string } }) => new Promise((resolve, reject) => requests.push({ request, resolve, reject })),
     (page: { offset: number }) => pages.push(page.offset), (status: string) => status === "ok",
     (...args: unknown[]) => notices.push(args), (...args: unknown[]) => notices.push(args), String, (text: string) => text,
@@ -42,7 +43,7 @@ test("删除后空页沿同一搜索回退，离页后的响应不提交", async
   const pending = app.refresh(true, 100, { query: "目标", archived: false });
   app.requests[0].resolve(page(100, 0));
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(app.requests[1].request, { offset: 50, limit: 50, query: "目标", archived: false });
+  assert.deepEqual(app.requests[1].request, { offset: 50, limit: 50, query: "目标", archived: false, sourceGroupKey: null });
   app.requests[1].resolve(page(50)); await pending;
   assert.deepEqual(app.pages, [50]);
   const stale = app.refresh(true, 0);

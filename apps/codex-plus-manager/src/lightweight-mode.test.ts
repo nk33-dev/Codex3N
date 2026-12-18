@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("./SettingsScreens.tsx", import.meta.url), "utf8");
 const start = source.indexOf("async function confirmLightweightMode(");
-const end = source.indexOf("function GlobalSettingsScreen(", start);
+const end = source.indexOf("export function WebSearchSettingsPanel(", start);
 const hooks = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function deferred<T>() {

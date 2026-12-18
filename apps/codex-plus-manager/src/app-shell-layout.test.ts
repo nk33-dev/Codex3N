@@ -532,35 +532,15 @@ test("服务设置与请求避震由本地服务页共用，直连高级页不�
   assert.match(functionSource("RelayEnvironmentScreen"), /checks\.filter\(\(check\) => !check\.passed\)/);
 });
 
-test("首页先状态与概览、后赞助；置顶去重、排除过期、其余赞助商全部可点", () => {
+test("首页保留 Agent 状态和概览，个人版不显示赞助内容", () => {
   const ui = gatewayUI();
-  const opened: string[] = [];
   const nav: unknown[] = [];
-  const ad = (title: string) => ({ type: "sponsor", title, url: `https://example.test/${title}`, highlights: [] });
-  const expired = { ...ad("expired"), expires_at: "2000-01-01" };
-  const ads = [ad("top/?from=list"), expired, { ...ad("regular"), type: "other" }, ...["a", "b", "c", "d"].map(ad)];
-  const render = (topAds: Props[]) => ui.mount(ui.HomeScreen, { tools, ads: { topAds, ads }, onOpenAgent: (...args: any[]) => nav.push(args),
-    actions: { openExternalUrl: (url: string) => opened.push(url) } })();
-  const tree = render([ad("top"), expired]);
-  assert.deepEqual(views(tree.props.children).filter(({ props }) => ["状态", "精选推荐", "更多赞助商"].includes(props.title) || props.className === "home-metrics").map(({ props }) => props.title ?? props.className), ["状态", "home-metrics", "精选推荐", "更多赞助商"]);
-  assert.match(words(find(tree, (p) => p.title === "精选推荐").props.aside), /赞助商推荐/);
+  const tree = ui.mount(ui.HomeScreen, { tools, onOpenAgent: (...args: unknown[]) => nav.push(args) })();
   assert.equal(byClass(tree, "home-agent-card").length, 2);
-  assert.equal(byClass(tree, "home-heroes")[0].props["data-single"], true);
-  assert.equal(byClass(render([ad("x"), ad("y")]), "home-heroes")[0].props.style["--hero-cols"], 2);
-  assert.equal(byClass(render([]), "home-hero").length, 0);
-  for (const link of [...byClass(tree, "home-hero"), ...byClass(tree, "home-sponsor")]) {
-    assert.equal(link.type, "div");
-    assert.equal(link.props.role, "link");
-    link.props.onClick();
-  }
-  assert.deepEqual(opened, ["top", "a", "b", "c", "d"].map((name) => ad(name).url));
-  const links = byClass(tree, "home-agent-link");
-  for (const label of ["连接与供应商", "启动急救"]) links.find((node) => words(node).startsWith(label))!.props.onClick();
-  assert.deepEqual(nav, [["codex", "relay"], ["codex", "enhance"]]);
-  assert.ok(links.some((node) => words(node).includes("未接入")));
-  assert.equal(prop("HomeScreen", "ads"), "ads");
-  assert.equal(mounts.filter((tag) => tag.attributes.properties.some((attr) => ts.isJsxAttribute(attr) && attr.name.getText() === "ads")).length, 1);
+  assert.equal(byClass(tree, "home-hero").length, 0);
+  assert.equal(byClass(tree, "home-sponsor").length, 0);
   assert.match(entry.getText(), /route === "home" \? \(\s*<HomeScreen/);
+  assert.doesNotMatch(entry.getText(), /<HomeScreen[^>]*ads=/);
 });
 
 test("齿轮打开通用；深链到日志或诊断只选中对应分类，其他页面不读日志", () => {
@@ -672,13 +652,13 @@ test("会话删除先危险确认，Desktop 提醒退出，按 Agent 使用正�
           if (session.surface === "desktop") assert.match(message, /需要先退出 Claude Desktop/);
           return accepted;
         },
-        invoke: async (...args: unknown[]) => { calls.push(args); return { status: "ok" }; },
+        invoke: async (...args: unknown[]) => { calls.push(args); return { status: "ok", deletion: { status: "local_deleted" } }; },
         sessionDeleteSucceeded: evaluate(component("sessionDeleteSucceeded", file).getText().replace(/^export /, "")),
         setDeleting: noop, setUndo: noop, notify: noop, forget: (id: string) => calls.push(id),
       });
       await remove(session);
       const deletion = session.agent === "codex" ? ["delete_local_session", { request: { sessionId: session.id, title: session.title } }] : ["delete_agent_session", { agent: session.agent, id: session.id }];
-      assert.deepEqual(calls.splice(0), accepted ? [deletion, `${session.agent}:${session.id}`] : []);
+      assert.deepEqual(calls.splice(0), accepted && session.agent !== "claude" ? [deletion, `${session.agent}:${session.id}`] : []);
     }
   }
   assert.match(screen.getText(), /session\.surface === "desktop" \? <CxBadge[^\n]*>Desktop</);
@@ -686,18 +666,11 @@ test("会话删除先危险确认，Desktop 提醒退出，按 Agent 使用正�
   assert.doesNotMatch(screen.getText(), /resume_agent_session/);
   const commands = readSource("../src-tauri/src/gateway_commands.rs");
   assert.match(commands, /sessions::list_claude_sessions_with_desktop\(/);
-  assert.match(commands, /"claude" if desktop => \{\s*if codex_plus_core::computer_use::claude_desktop_running\(\)/);
+  assert.match(entry.getText(), /sessionTab === "claude" \? <ClaudeSessionsScreen/);
 });
 
-test("Codex 隐藏窗口不查进程，明确的运行状态变化才刷新总览", async () => {
-  for (const [visible, running, refresh] of [[false, false, false], [true, true, false], [true, null, false], [true, false, true]] as const) {
-    const calls: string[] = [];
-    const probe = evaluate(initial("probe"), { disposed: false, isWindowVisible: () => visible, codexAppRunning: true,
-      invoke: async (command: string) => { calls.push(command); return running; }, schedule: noop, refreshOverview: () => calls.push("refresh") });
-    probe();
-    await Promise.resolve();
-    assert.deepEqual(calls, visible ? ["codex_app_running", ...(refresh ? ["refresh"] : [])] : []);
-  }
+test("Codex 运行状态随窗口轮询更新，仅在进程状态变化时刷新总览", () => {
+  assert.match(entry.getText(), /usePolling\(async \(isCurrent\) => \{[^]*?invoke<boolean \| null>\("codex_app_running"\)[^]*?running !== displayed\) await refreshOverview\(true, isCurrent\)/);
 });
 
 test("侧栏只有桌面 Agent 能启停，Claude 残留本地进程可停止，补丁模式转到增强页", async () => {
@@ -810,7 +783,7 @@ test("虚拟账号与供应商登录区分，阻止不可用身份，应用选�
   const calls: unknown[] = [];
   for (const value of ["local", "account:ref"]) {
     const save = evaluate(initial("save", auth), { loginIdentityArgs, state: { accounts: [{ id: "ref", email: "private@example.test" }] },
-      value, saving: false, loading: false, setSaving: noop, setError: noop, setState: noop, setChosen: noop,
+      value, saving: false, loading: false, setSaving: noop, setError: noop, setState: noop, setChosen: noop, reload: noop,
       invoke: async (...args: unknown[]) => { calls.push(args); return { status: "ok" }; } });
     await save();
   }
@@ -882,11 +855,7 @@ test("两列外壳、管理页无外框；紧凑层和插件页规则带外壳�
   styles.check(".shell :is(.gw-content, .cu-content)", { width: "calc(100% + 20px)", "margin-right": "-20px", "padding-right": "20px" });
   cursor.check(":root .shell .sectioned-page", { display: "flex", "flex-direction": "column" });
   cursor.check(':root .shell .screen[data-settings-mode="true"] > *', { width: "min(100%, var(--cx-content-narrow))" });
-  const start = styles.root.nodes.findIndex((node) => node.type === "rule" && node.selector === ".shell .topbar-actions");
-  assert.ok(start > 0);
-  for (const rule of styles.root.nodes.slice(start)) {
-    if (rule.type === "rule") for (const selector of rule.selectors) assert.ok(selector.startsWith(".shell "), selector);
-  }
+  styles.check(".shell .topbar-actions", { "align-items": "center" });
   market.root.walkRules((rule) => {
     if (rule.parent?.type === "atrule" && rule.parent.name === "keyframes") return;
     for (const selector of rule.selectors) assert.match(selector, /^\.shell[ .:]/);

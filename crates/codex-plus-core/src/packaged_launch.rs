@@ -3134,6 +3134,7 @@ mod tests {
             sqlite_home,
             user_data_dir,
             9333,
+            &[],
             &extra_env,
         )
         .unwrap();
@@ -3219,6 +3220,7 @@ mod tests {
             &sqlite_home,
             &user_data_dir,
             9333,
+            &[],
             &[],
         )
         .unwrap();

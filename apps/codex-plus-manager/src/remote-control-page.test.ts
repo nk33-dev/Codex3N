@@ -229,7 +229,7 @@ test("Codex 左侧图标栏的「远程控制」入口：登记进所有写死�
   assert.match(renderer, /if \(tab === codexPlusRemoteControlTab\) return "remote";/);
   // 旧外壳的一处共享图标栏监听排除内置入口。
   assert.equal(renderer.split("#${codexPlusRailSponsorId}, #${codexPlusRailRemoteId}, #${codexPlusRailWeixinId}, #${codexPlusRailTasksId}`)) return;").length - 1, 1);
-  assert.match(renderer, /#\$\{codexPlusRailRemoteId\} > button/, "扫描调度排除自己的节点");
+  assert.match(renderer, /#\$\{codexPlusRailRemoteId\}/, "扫描调度排除自己的节点");
   assert.match(pageSource, /data-codex-plus-active-tab="\$\{codexPlusRemoteControlTab\}"/);
   assert.match(pageSource, /postJson\("\/remote-control", \{ action, \.\.\.args \}\)/);
   assert.match(pageSource, /window\.__codexPlusExtensionPageCleanup = \(\) => \{/, "关页时停掉轮询");

@@ -1466,7 +1466,7 @@ export function App() {
     if (result) {
       const refreshError = refreshed && !isSuccessStatus(refreshed.status) ? refreshed.message : "";
       showNotice(t("批量删除会话"), refreshError ? `${result.message}\n${refreshError}` : result.message,
-        refreshError ? "failed" : result.status, undoDeleteAction(result.undoToken));
+        refreshError || result.failed ? "failed" : result.status, undoDeleteAction(result.undoToken));
     }
     return true;
   };

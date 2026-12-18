@@ -401,7 +401,7 @@ function catalogLoaderRuntime(read: () => Promise<unknown>, now: () => number,
     ${runtimeSource("previousCodexModelCatalogRuntime", "codexModelCatalog",
       "codexModelCatalogLoadedAt", "codexModelCatalogPromise", "codexModelCatalogRevision",
       "codexModelCatalogRuntime", "handleGatewayAgentReset", "patchModelJsonResponse", "patchStatsigModelDynamicConfig",
-      "recordModelListRequest", "patchMcpModelResponseData", "refreshCodexNativeModelQueries",
+      "recordModelListRequest", "patchMcpModelResponseData", "codexModelQueryClient", "refreshCodexNativeModelQueries",
       "scheduleCodexModelCatalogRetry", "syncCodexPlusGroupModelQueries", "loadCodexModelCatalog")}
     window.__codexPlusModelCatalogRuntime = codexModelCatalogRuntime;
     return loadCodexModelCatalog;

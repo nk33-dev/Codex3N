@@ -14,11 +14,11 @@ function harness() {
   const form = { current: { id: "original" } };
   const saving = { current: false }, switching = { current: false };
   const savingStates: boolean[] = [];
-  const save = new Function("settingsSavingRef", "setSettingsSaving", "relaySwitchingRef", "settingsFormRef", "normalizeSettings", "run", "call", "isSuccessStatus", "setSettings", "setSettingsForm", "showNotice", "t", "dictationSettingsIssue", "dictationSettingsValidationMessage", "agentPetSettingsIssue", "agentPetValidationMessage", "promptEnhanceSettingsIssue", "promptEnhanceSettingsValidationMessage", compiled + "return saveSettingsValue;")(
+  const save = new Function("settingsSavingRef", "setSettingsSaving", "relaySwitchingRef", "settingsFormRef", "normalizeSettings", "run", "call", "isSuccessStatus", "setSettings", "setSettingsForm", "showNotice", "t", "dictationSettingsIssue", "dictationSettingsValidationMessage", "agentPetSettingsIssue", "agentPetValidationMessage", "promptEnhanceSettingsIssue", "promptEnhanceSettingsValidationMessage", "webSearchSettingsIssue", "webSearchSettingsValidationMessage", compiled + "return saveSettingsValue;")(
     saving, (value: boolean) => savingStates.push(value), switching, form, (v: unknown) => v, (f: () => unknown) => f(),
     () => new Promise(resolve => pending.push(resolve)), (status: string) => status === "ok",
     (v: unknown) => saved.push(v), (v: unknown) => drafts.push(v), () => {}, (v: string) => v, () => null, (v: unknown) => v,
-    () => null, (issue: unknown) => issue, () => null, (v: unknown) => v,
+    () => null, (issue: unknown) => issue, () => null, (v: unknown) => v, () => null, (v: unknown) => v,
   );
   return { save, pending, saved, drafts, form, saving, switching, savingStates };
 }

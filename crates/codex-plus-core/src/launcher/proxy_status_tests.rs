@@ -66,19 +66,18 @@ async fn assert_completed_without_eof(wire: UpstreamWireApi, prefix: &[u8], chun
             false,
             Some(&id),
             &mut final_usage,
+            &mut log,
         )
         .await;
-        if let Ok((failure, usage, detail, _)) = &result {
-            log.record_stream(failure.as_deref(), usage.clone(), detail.clone());
-        }
+        let usage = log.entry.usage.clone();
         drop(log);
-        result
+        result.map(|(failure, _, _)| (failure, usage))
     })
     .await;
     let _ = release.send(());
     upstream.await.unwrap();
 
-    let (failure, usage, _, _) = result
+    let (failure, usage) = result
         .expect("收到协议完成事件后必须结束，不能等待 HTTP EOF")
         .unwrap();
     assert_eq!(failure, None, "{wire:?}");

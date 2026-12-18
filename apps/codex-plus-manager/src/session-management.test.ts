@@ -169,6 +169,8 @@ test("search and pagination retain selected sessions, and cancelled deletion kee
   const search = nodes(tree).find((node) => node.type === "CxToolbar" && node.props.placeholder);
   assert.ok(search);
   search.props.onQuery("third");
+  await new Promise(resolve => setTimeout(resolve, 350));
+  f.render({ sessions: { sessions: [session("third", "/projects/alpha")], totalCount: 1, hasMore: false, offset: 0, limit: 2, query: "third", archived: false } });
   tree = f.render();
   button(tree, "全选当前列表").props.onClick();
   tree = f.render(); button(tree, "删除已选 (3)").props.onClick();
@@ -320,7 +322,7 @@ test("search and archive filters go to the backend: search is debounced, the arc
   tree = f.render();
   button(tree, "已归档").props.onClick();
   assert.deepEqual(calls.at(-1), [0, { query: "alpha", archived: true }]);
-  tree = f.render({ sessions: { sessions: [{ ...session("old", "/projects/alpha"), archived: true }], totalCount: 1, hasMore: false, offset: 0, limit: 2, archived: true } });
+  tree = f.render({ sessions: { sessions: [{ ...session("old", "/projects/alpha"), archived: true }], totalCount: 1, hasMore: false, offset: 0, limit: 2, archived: true, query: "alpha" } });
   assert.ok(nodes(tree).some((node) => node.type === "CxRow" && text(node.props.badges) === "已归档"));
   button(tree, "选择多个…").props.onClick(); tree = f.render();
   assert.equal(nodes(tree).some((node) => node.type === "button" && text(node) === "归档已选"), false);
@@ -423,7 +425,9 @@ function manualDeleteFixture(result: object, confirmation: boolean | Promise<boo
     run: (work: () => unknown) => work(),
     call: async (command: string, args: unknown) => {
       calls.push({ command, args: clone(args) });
-      return command === "undo_delete_local_sessions" ? { status: "undone", message: "restored" } : result;
+      if (command === "undo_delete_local_sessions") return { status: "undone", message: "restored" };
+      if (command === "delete_local_session") return { ...result, deletion: result };
+      return result;
     },
     showNotice: (title: string, message: string, status: string, action?: (typeof notices)[number]["action"]) => {
       notices.push({ title, message, status, action });
@@ -493,7 +497,7 @@ for (const { scenario, status, noticeStatus, message, token, succeeded } of [
   { scenario: "single success", status: "local_deleted", noticeStatus: "ok", message: "session deleted", token: "single-token" },
   { scenario: "single partial change", status: "failed", noticeStatus: "failed", message: "row deleted but rollout removal failed", token: "partial-token" },
   { scenario: "batch success", status: "ok", noticeStatus: "ok", message: "2 deleted", token: '["first","second"]', succeeded: 2 },
-  { scenario: "batch mixed results", status: "ok", noticeStatus: "ok", message: "1 deleted, 1 failed", token: "mixed-token", succeeded: 1 },
+  { scenario: "batch mixed results", status: "ok", noticeStatus: "failed", message: "1 deleted, 1 failed", token: "mixed-token", succeeded: 1 },
   { scenario: "batch all failed", status: "failed", noticeStatus: "failed", message: "0 succeeded, 2 partially changed", token: '["partial-first","partial-second"]', succeeded: 0 },
 ]) {
   test(`manual ${scenario} preserves the result and offers working undo`, async () => {
@@ -657,7 +661,7 @@ test("source view and rules drawer resolve English labels and interpolated strin
   for (const key of ["按来源", "未知来源", "会话来源分组规则", "全部来源", "此来源组没有匹配的会话", "未能完整读取来源组，保留原有选择", "全选此来源组", "未能保存规则，草稿仍保留。", "匹配原值不能为空。", "不能重复匹配同一字段的同一原值。"]) {
     assert.ok(EN_PLAIN[key], key);
   }
-  for (const key of ["本页 {0} 个，此来源组共 {1} 个", "复制 {0}", "规则 {0}", "移除规则 {0}"]) {
+  for (const key of ["加载更多 · 已显示 {0} / {1}", "复制 {0}", "编辑规则 {0}", "移除规则 {0}"]) {
     assert.ok(EN_TEMPLATE[key], key);
   }
 });
@@ -872,6 +876,9 @@ test("App drops stale list results and syncs narrow rule and retention saves int
       return result.promise;
     },
     setLocalSessions: (value: unknown) => lists.push(value),
+    setLocalSessionsLoading: () => {},
+    showNotice: (_title: string, message: string) => notices.push(message),
+    stringifyError: String,
     setSettings: (update: (previous: typeof loaded) => typeof loaded) => { loaded = update(loaded); },
     setSettingsForm: (update: (previous: typeof form) => typeof form) => { form = update(form); },
   });

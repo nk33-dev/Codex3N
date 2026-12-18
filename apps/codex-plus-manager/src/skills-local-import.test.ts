@@ -9,9 +9,10 @@ test("本地导入：取消不写入，失败留在发现页，成功后才切�
   let picked: string | null = null;
   let status = "failed";
   const ui = gatewayUI(async (command, args) => {
+    if (command === "list_installed_skills") return { status: "ok", skills: [] };
     calls.push([command, args]);
     return { status, message: status === "ok" ? "导入成功" : "缺少 SKILL.md" };
-  }, { pickDirectory: async options => {
+  }, { useEffect: (effect, deps) => { if (deps?.length === 0) effect(); }, pickDirectory: async options => {
     assert.partialDeepStrictEqual(options, { directory: true, multiple: false });
     return picked;
   } });

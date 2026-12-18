@@ -133,7 +133,7 @@ test("Codex 左侧图标栏的「任务面板」入口：登记进所有写死�
   assert.match(renderer, /if \(tab === codexPlusTaskBoardTab\) return "tasks";/);
   // 旧外壳的一处共享图标栏监听排除内置入口。
   assert.equal(renderer.split("#${codexPlusRailRemoteId}, #${codexPlusRailWeixinId}, #${codexPlusRailTasksId}`)) return;").length - 1, 1);
-  assert.match(renderer, /#\$\{codexPlusRailTasksId\} > button/, "扫描调度排除自己的节点");
+  assert.match(renderer, /#\$\{codexPlusRailTasksId\}/, "扫描调度排除自己的节点");
   assert.match(renderer, /data-codex-plus-active-tab="\$\{codexPlusTaskBoardTab\}"/);
   assert.match(renderer, /markCodexPlusExtensionNode\(overlay, "builtin-task-board"\)/);
 });

@@ -69,7 +69,7 @@ test("Computer Use 在主侧栏第一组（跟在 MCP 与 Skills 后面，仅 ma
   assert.doesNotMatch(text, /toolNavigationRoutes/);
   assert.match(globalNavigation, /const gatewayNavigationRoutes: Route\[\] = \["gateway", "gatewayRouting"\];/);
   // ⌘K 里归「全局管理」；设置模式和设置分类里都没有它。
-  assert.match(globalNavigation, /const managementNavigationRoutes: Route\[\] = \["gatewayUsage", "sessions", "context", "skills", "computerUse"\];/);
+  assert.match(globalNavigation, /const managementNavigationRoutes: Route\[\] = \["gatewayUsage", "sessions", "context", "skills", "prompts", "computerUse"\];/);
   assert.doesNotMatch(routesSource.slice(routesSource.indexOf("const settingsModeRoutes")), /^export const settingsModeRoutes[^\n]*"computerUse"/m);
   const entries = appDeclarationSource("settingsNavEntries");
   assert.doesNotMatch(entries, /key: "computerUse"/);

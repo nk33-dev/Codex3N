@@ -102,6 +102,10 @@ for (const builtin of catalog.builtins ?? []) {
   usedPlain.add(builtin.title);
   usedPlain.add(builtin.description);
 }
+for (const setting of catalog.dataSettings ?? []) {
+  usedPlain.add(setting.title);
+  usedPlain.add(setting.description);
+}
 
 // ── Read the dictionary keys out of i18n-en.ts. ─────────────────────────────
 const dictSource = readFileSync(path.join(appRoot, "src", "i18n-en.ts"), "utf8");

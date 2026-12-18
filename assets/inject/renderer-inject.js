@@ -16176,24 +16176,6 @@ function buildExtensionShareMarkdown({ name, repo, description, version }, engli
     openCodexPlusModal({ page: true, tab: codexPlusExtensionsTab });
   }
 
-  function closeCodexPlusPage() {
-    clearTimeout(window.__codexPlusPageNavigationCloseTimer);
-    window.__codexPlusPageNavigationCloseTimer = null;
-    window.removeEventListener("resize", window.__codexPlusPageResizeHandler);
-    window.__codexPlusPageResizeHandler = null;
-    window.__codexPlusPageLayoutObserver?.disconnect();
-    window.__codexPlusPageLayoutObserver = null;
-    window.__codexPlusPageLayoutTargets = null;
-    window.__codexPlusEmbeddedSectionObserver?.disconnect();
-    window.__codexPlusEmbeddedSectionObserver = null;
-    // typeof 守卫：测试会把关页函数单独切出来执行。
-    if (typeof unmountCodexPlusSettingsSections === "function") unmountCodexPlusSettingsSections();
-    document.querySelectorAll(`.${codexPlusPageClass}`).forEach((node) => node.remove());
-    if (typeof unmountCodexPlusSettingsPanel === "function") unmountCodexPlusSettingsPanel();
-    setCodexPlusSidebarNavActive(false);
-    restoreCodexPlusPageBackButton();
-  }
-
   const codexPlusNativeActivePage = '[data-app-shell-active-page="true"][data-rail-home-visit]';
   const codexPlusPageVisitHook = Symbol.for("codex-plus.native-page-visit");
 

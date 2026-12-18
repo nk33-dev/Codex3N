@@ -59,9 +59,11 @@ function runtime({ provider = "crs", status = "ok", hasRoot = true, includeNativ
     const codexRemoteSessionActiveProfile = () => ({ id: provider, relayMode: provider === "openai" ? "official" : "pureApi" });
     const codexPlusModelCollectionSnapshots = new WeakMap(), codexPlusModelDefaultSnapshots = new WeakMap();
     const codexModelCatalog = { status, model_provider: provider, sources: [{ type: 'config', status, models: models.length }] };
+    const codexModelCatalogRuntime = { catalog: codexModelCatalog };
     const codexPlusModelNames = () => models;
     const codexPlusModelUnlockEnabled = () => true;
     const codexPlusModelMetadata = () => null, modelReasoningEfforts = () => [];
+    const codexPlusBackendSettings = {};
     const applyCodexPlusModelMetadata = () => false, sendCodexPlusDiagnostic = () => {};
     const codexAppServerModelRequestPatchVersion = '9';
     const codexAppServerClientCaptureMarker = "AppServerRequestClient is missing a message dispatcher";
@@ -84,7 +86,7 @@ function runtime({ provider = "crs", status = "ok", hasRoot = true, includeNativ
     return { collectScopedAppServerRequestCandidates, refreshCodexModelQueries, codexAppScopeNodes,
       setIncludeNativeModels: value => { includeNativeModels = value; } };
   `);
-  return { ...create(windowValue, models, provider, status, includeNativeModels), root, signal, requests, invalidations, writes: () => writes };
+  return { ...create(windowValue, models, provider, status, includeNativeModels), root, signal, requests, invalidations, window: windowValue as Record<string, unknown>, writes: () => writes };
 }
 
 test("从已挂载作用域发现 RPC，8 个供应商模型进入原生 model/list", async () => {
@@ -93,6 +95,7 @@ test("从已挂载作用域发现 RPC，8 个供应商模型进入原生 model/l
   const clients = app.collectScopedAppServerRequestCandidates([{ renamedRpcSignal: app.signal, ignored }]);
   assert.equal(clients.length, 1);
   const result = await app.root.forHost("local").sendRequest("model/list", { limit: 100 });
+  assert.equal(app.window.__codexPlusModelPatchFailures, undefined);
   assert.deepEqual(result.data.map((item: { model: string }) => item.model), sortedModels);
   assert.equal(result.nextCursor, "next-page");
   assert.equal(result.data.find((item: { model: string }) => item.model === "gpt-5.5").isDefault, true);

@@ -5,6 +5,9 @@
 
 // Plain strings: t("中文") -> EN_PLAIN["中文"].
 export const EN_PLAIN: Record<string, string> = {
+  "按 Codex 原生 Source 或 Originator 精确匹配并命名会话分组；仅保存在 Codex++ 设置中，不修改原始会话元数据。": "Name conversation groups by matching the native Codex Source or Originator exactly. Rules are saved in Codex++ settings and leave the original conversation metadata unchanged.",
+  "会话自动清理": "Automatic conversation cleanup",
+  "按来源组分别设置本地 Codex 会话的保留条件，默认关闭。清理前创建可撤销备份。": "Set retention rules for local Codex conversations by source group. Cleanup is off by default and creates a backup you can restore.",
   "Codex 使用原生生图，其他 Agent 通过 MCP 调用": "Codex uses native image generation. Other agents use MCP.",
   "Codex 原生生图": "Native Codex image generation",
   "MCP 生图工具": "MCP image tools",

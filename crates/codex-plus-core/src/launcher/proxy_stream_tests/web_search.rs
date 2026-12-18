@@ -29,7 +29,7 @@ async fn deliver_search_fixture(
     upstream.web_search_context = Some(context);
     let mut log = ProxyRequestLog::begin_with("POST", "/responses", Some(&request), None, true);
     log.record_upstream(upstream);
-    crate::launcher::write_http_stream_headers(writer, "200 OK", "text/event-stream").await?;
+    crate::launcher::write_http_stream_headers(writer, "200 OK", "text/event-stream", "").await?;
     let (failure, _) = deliver_http_stream(
         writer,
         upstream,

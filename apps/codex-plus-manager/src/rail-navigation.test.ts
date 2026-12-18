@@ -59,6 +59,7 @@ function railRuntime() {
     codexPlusPageClass: "codex-plus-page",
     codexPlusRailTemplateButton: () => null,
     installCodexPlusNavPeek() {},
+    syncCodexPlusLegacyPageStacking() {},
     createCodexPlusRailButton: ({ id }: any) => Object.assign(new FakeNode(id), { __codexPlusGeneration: 1 }),
     openCodexPlusPage() {}, openCodexPlusExtensions() {}, closeCodexPlusPageAfterNativeNavigation() {},
     openCodexPlusProviderPage() {}, openCodexPlusRemoteControlPage() {}, openCodexPlusWeixinConnectPage() {}, openCodexPlusTaskBoardPage() {},
@@ -77,6 +78,7 @@ function railRuntime() {
   vm.runInContext([
     extract("40-backend-settings.js", "codexPlusRailPrimaryAnchor"),
     extract("40-backend-settings.js", "codexPlusRailInsertAnchor"),
+    extract("40-backend-settings.js", "codexPlusNavEntrySpecs"),
     extract("40-backend-settings.js", "codexPlusNavEntryReusable"),
     extract("40-backend-settings.js", "codexPlusPageIcons"),
     extract("40-backend-settings.js", "refreshCodexPlusPagePosition"),

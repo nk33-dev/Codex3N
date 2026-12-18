@@ -16855,6 +16855,9 @@ base_url = "https://example.invalid/v1"
             updated_at_ms: None,
             rollout_path: String::new(),
             db_path: "state_5.sqlite".into(),
+            source: None,
+            originator: None,
+            source_group_key: None,
         };
         let mut scans = 0;
         let mut deleted = Vec::new();
