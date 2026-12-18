@@ -1361,7 +1361,7 @@ mod tests {
             "function releaseThreadScrollControl()",
             "function downloadMarkdownFallback(filename, markdown)",
             "function patchAppServerModelResult(method, result, hostId, params)",
-            "function openDeleteConfirmForRow(row, button, ref, event)",
+            "function openDeleteConfirmForRow(row, button, ref, event, archived = false)",
             "function conversationViewFindComposerEl()",
             "function removeLegacyCodexServiceTierBadges()",
             "function scheduleConversationViewAlign(frames = 2)",

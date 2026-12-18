@@ -24,6 +24,8 @@ Computer Use 的 `cu-pip` 窗口共用同一 CSP，只新增窗口拖动权限�
 
 注入进 Codex 渲染进程的脚本通过桥接读设置。`routes.rs::settings_payload_value` 对 `/settings/get` 和 `/settings/set` 共用明确的用途白名单：只下发渲染开关、展示配置和连接状态。供应商仅保留身份、协议、模型列表及由 TOML 提取的单行 `model_provider`，不传完整 `configContents`、`authContents`、请求头、Key 列表或工具分片；微信令牌及连接凭据也不下发。听写和提示词工具分别构造公开子对象，密钥只给 `apiKeyConfigured`。新设置默认不开放，增加白名单时须同步核对消费者和敏感性。注入页需要 Key 名称时走 `/relay-api-keys`，该路由只回 `id`/`name`。
 
+服务端 Web 搜索在管理器的本地服务页设置，整个 `webSearch` 对象不下发给 Codex 注入页。`exaApiKey`、`tavilyApiKey` 沿用主设置的密钥加密规则。
+
 **边界差异**：管理器自己的设置编辑器要能显示密钥正文，读的是 Tauri IPC 的 `get_settings`，那份仍返回明文；加密只发生在落盘边界（见[runtime.md](runtime.md)）。因此「管理器能读到明文」是设计内行为，不代表桥接也可以下发。
 
 `/settings/catalog` 只返回公开设置项清单。Codex 服务配置页只读取听写与下一步建议的非密钥字段及 `apiKeyConfigured`，密钥写入经原设置接口，读取不返回正文；Statsig 逐项覆盖先过滤数字 ID 与 on/off/native 值。网关凭据不进入此响应。`gateway.json` 沿用上游的本机文件与权限保护，尚未接入个人版 `settings.json` 的密钥加密；导出、备份与共享该文件时按明文凭据处理。

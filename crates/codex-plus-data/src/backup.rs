@@ -1273,10 +1273,16 @@ mod tests {
             .as_secs()
             - BACKUP_RETENTION_SECS
             - 100;
-        let tokens = (0..16)
+        let tokens = (0..RETAINED_BACKUP_MANIFESTS + 3)
             .map(|index| {
-                let token = format!("{}-{index:032x}", epoch + index);
-                fs::write(store.path_for(&token), b"{}").unwrap();
+                let token = format!("{}-{index:032x}", epoch + index as u64);
+                let manifest = json!({
+                    "version": 2,
+                    "token": token,
+                    "session_id": format!("thread-{index}"),
+                    "tables": {}
+                });
+                fs::write(store.path_for(&token), manifest.to_string()).unwrap();
                 token
             })
             .collect::<Vec<_>>();

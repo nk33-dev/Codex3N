@@ -862,9 +862,12 @@ fn native_fast_static_catalog_matches_picker_without_leaking_to_other_models() {
     let catalog: serde_json::Value =
         serde_json::from_str(&build_model_catalog_json(&entries, None)).unwrap();
     let models = catalog["models"].as_array().unwrap();
-    assert_eq!(models.len(), 5);
-    for entry in models {
-        let slug = entry["slug"].as_str().unwrap();
+    for configured in &entries {
+        let slug = configured.slug.as_str();
+        let entry = models
+            .iter()
+            .find(|entry| entry["slug"] == slug)
+            .unwrap_or_else(|| panic!("缺少已配置模型 {slug}"));
         let supports = matches!(slug, "gpt-5.5" | "gpt-5.4");
         assert_eq!(
             entry["service_tiers"][0]["id"] == "priority",

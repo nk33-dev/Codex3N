@@ -4,3 +4,7 @@ xcheck = "check --workspace --all-targets"
 local-build = "build --workspace -j 2"
 local-check = "check --workspace -j 2"
 local-test = "test --workspace -j 2 -- --test-threads=2"
+
+[env]
+# 调试测试直接执行网关和流式请求，需要与常驻 helper 相同的 8 MiB 线程栈。
+RUST_MIN_STACK = "8388608"

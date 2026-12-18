@@ -81,6 +81,8 @@ cargo test --workspace
 
 本地使用 `cargo local-build`、`cargo local-check`、`cargo local-test`，管理器使用 `npm run test:local`：最多同时运行两个 Cargo 编译任务、两个 Rust 测试线程或两个前端测试文件。GitHub Actions 仍使用原有 `cargo build/check/test`、`npm test`，不受这些本地入口限制。局部 Rust 测试使用 `cargo test -p <包> -j 2 <过滤条件> -- --test-threads=2`。本地重任务顺序运行；这些参数限制任务并发，不是整个进程树的 CPU 百分比上限。
 
+仓库的 Cargo 配置默认给新线程 8 MiB 栈空间，让调试测试能直接执行网关和流式请求，与常驻 helper 的预算一致。这个环境配置不会写入安装包。
+
 `sherpa-onnx-sys` 在桌面 debug 构建中以 `static:-bundle` 引用 `target/sherpa-onnx-prebuilt` 的原生库，最终链接仍为静态链接；release 沿用打包静态库的方式。构建脚本跟踪全部必需静态库，缓存缺文件或含空文件时从已有压缩包重新解压，没有压缩包时下载。`SHERPA_ONNX_LIB_DIR` 指定的外部目录只校验，错误会列出文件路径。
 
 删除整个 `target` 后，下一次构建会重新下载并编译；只清理 `target/debug` 可保留原生库下载缓存和 release 产物。日常保持同一工具链和构建参数，使用自动管理的原生库路径，避免临时切换环境变量产生额外构建组合。缓存修复回归在 `cargo check --workspace` 后执行 `node --test scripts/sherpa-cache.test.mjs`，测试只操作临时目录；平台模拟不代表真实跨平台链接已经验证。
@@ -389,4 +391,4 @@ Windows 下 Node 22.23.3 前端全量 2,881 项通过、2 项跳过，英文词�
 
 设置仍由 `SettingsStore` 加密并检查修订号。来源清理授权在同一入口验证；会话列表仍按缓存索引分页，保留 Windows 项目路径归一化和个人备份管理。手动清理与来源清理共用备份写锁；仍用于撤销的备份受保护。插件市场继续按已登记请求处理回包，会话阅读位置沿用原生恢复。更新仍走 Codex3N 的发布源和安装包校验，`-3n.N` 属于个人稳定版。ClaudeMom 对齐 `622d0c4`，保留本地 ZIP 修补。
 
-起点已通过 push CI `48946269223`。同步分支已通过 Windows 工作区编译、前端构建及类型检查、英文词典、依赖审计、注入组装及 36 项注入专项；完整测试仍需验收。测试使用临时数据目录，未操作真实会话或执行实际设备的升级。正式发布以最终 `personal` 提交的 push CI 为准。
+起点已通过 push CI `48946269223`。Windows 格式与工作区编译通过；Rust 全量测试中的其他目标为 3,765 项通过、35 项忽略，修正调试栈和 Web 搜索配置桥接后，核心单元测试单独复跑为 3,308 项通过、16 项忽略。前端 3,184 项通过、2 项跳过，英文词典、类型检查、Vite 构建、注入产物与依赖审计通过。测试使用临时数据目录；真实宿主在线操作和实际设备的安装升级未验证。正式发布以最终 `personal` 提交的 push CI 为准。
