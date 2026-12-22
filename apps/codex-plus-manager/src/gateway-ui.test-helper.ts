@@ -11,7 +11,7 @@ const bundle = buildSync({
     export { ProvidersView, ProviderAdder, useAccountLogin } from './GatewayProviders';
     export { ProviderRowReadings, providerRowSubtitle } from './ProviderRowReadings';
     export { ModelPicker } from './ProviderFormDialog';
-    export { CodexProviderList } from './CodexConnectionMode';
+    export { CodexModelGroupsSection, CodexProviderList } from './CodexConnectionMode';
     export { PoolProviderEditHost } from './CodexPoolEditHost';
     export { DirectProxyField } from './RelayEditor';
     export { ProviderGatewayProxyFields } from './ProviderExtrasDialog';
@@ -36,7 +36,8 @@ const bundle = buildSync({
     export { repoUrl, sourceLabel } from './SkillDrawers';
     export { SkillsPage } from './SkillsPage';
     export { Avatar, makeRun, moveOptionFocus } from './gateway-ui';
-    export { publishGatewayPayload, takeGatewayJump, getGatewayState } from './gateway-store';
+    export { publishGatewayPayload, takeGatewayJump, getGatewayState, subscribeGatewayState } from './gateway-store';
+    export { connectedAgents, glanceAgents } from './gateway-model';
   ` },
   platform: "node", format: "cjs", bundle: true, write: false, packages: "external", jsx: "automatic",
   loader: { ".css": "empty" }, define: { "import.meta.url": JSON.stringify(import.meta.url) },

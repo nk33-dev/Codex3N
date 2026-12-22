@@ -57,7 +57,8 @@ it("各窗口按需加载自己的界面；英文词典只在用英文时加载�
   assert.match(main, /Promise\.all\(\[loadWindowRoot\(hash\), loadLanguagePack\(\)\]\)/);
   const i18n = readFileSync(new URL("./i18n.ts", import.meta.url), "utf8");
   assert.match(i18n, /^import type \* as EnglishPack from "\.\/i18n-en";$/m);
-  assert.match(i18n, /if \(\(language \?\? LANG\) === "en" && !EN\) EN = await import\("\.\/i18n-en\.ts"\);/);
+  assert.match(i18n, /if \(target === "en" && !EN\) EN = await import\("\.\/i18n-en\.ts"\);/);
+  assert.match(i18n, /if \(target === "zh-TW" && !TW\) TW = await import\("\.\/i18n-zh-tw\.ts"\);/);
   // 其他源码不能再静态引入英文词典，否则又打进主包。
   for (const name of [...APP_SOURCE_FILES, "TrayPanel.tsx", "CuPipWindow.tsx", "main.tsx"]) {
     assert.doesNotMatch(readFileSync(new URL(`./${name}`, import.meta.url), "utf8"), /from "(@|\.)\/i18n-en"/, name);

@@ -398,3 +398,21 @@ Windows 下 Node 22.23.3 前端全量 2,881 项通过、2 项跳过，英文词�
 第二次 push CI `50386333317` 的 Linux amd64 已通过语音库下载。连接池回归用例因 HTTP/1 异步把空闲连接放回池而偶发失败，现按服务端返回的连接编号验证同一运行时复用、不同运行时隔离。
 
 第三次 push CI `50391166814` 的 Linux amd64 暴露虚拟账户测试的共享状态竞争：TLS 用例现获取同一把账户测试锁，并显式设置默认身份。
+
+### 官方 v2.9.16 同步
+
+个人起点 `8e71fe701`，已合入的上游基线为 `fbae25c00`（`v2.9.13`），目标正式标签为 `v2.9.16`（标签对象 `83a48b4`，指向提交 `8608cd8d`），共 290 个上游提交。同步分支 `codex/sync-2.9.16` 保留真实上游合并父节点；`upstream/main` 已取得 `04329a643`，镜像 `main` 无法快进，保留原分支。本机 Windows Codex 为 `26.1215.4371.0`，个人版本为 `2.9.16-3n.1`。
+
+| 上游变化 | 个人版接入与验证 |
+| --- | --- |
+| 去广告与推荐内容 | `App.tsx`、`HomeScreen.tsx`、`routes.rs` 与启动器 `main.rs` 不接入广告加载或推荐接口；`tauri.conf.json` 保留个人 CSP 与空 `assetProtocol.scope`；个人更新源 `nk33-dev/Codex3N`、手动保存/修订号与加密设置保留。 |
+| 网关、模型与路由 | 沿用上游 Skydive 桥接、WebSocket 额度耗尽切换、模型目录与审批路由、会话删除、专属模型组修复；保留原生模型混入、个人顺序、六位压缩比例和配置备份。Codex 非 ASCII 传输别名、无 HTTP EOF 不登记最终响应回执、Anthropic 流终止夹具按上游语义适配。 |
+| 管理器、界面与扩展 | 沿用上游繁体中文与界面语言选择、皮肤可选模块、MCP 与 Skills 多 Agent 管理、远程控制隧道续传与外部编码协作；保留个人导航、增强页签、提示词工具、Skills 本地优先/手动刷新和卸载清理；移除 `selfManage` 入口及双语残留键。 |
+| Claude 本地核心 | `vendor/claude-local` 更新到 `v0.1.20`（来源 `0bf778b5`），同步听写资源恢复、并发下载隔离与 WebP 转 JPEG；继续保留 ZIP 9 安全补丁及 `PATCH.md` 来源记录。 |
+| 平台、依赖与发布 | 前端依赖采用上游结构并更新 Vite 6.4.6、PostCSS 8.5.35、`@babel/core` 7.29.21，重生成 `inspect-service.cjs`；Rust 更新 h2 0.4.21、cookie 0.18.4、url 2.5.9、quinn-proto 0.11.19、quinn-udp 0.5.16 等，保持 ZIP 9 与 SQLite 安全补丁；保留个人低并发、个人更新源和发布门禁。 |
+
+检查资料位于仓库外 `D:/Project/rust/Codex3N-verification-20261223`。前端全量 3,463 项（3,461 通过、2 跳过），i18n 扫描、TypeScript、Vite 构建、注入产物检查、语音缓存 10 项、Claude 本地核心 Node 回归 65 项与 npm 审计（零漏洞）通过。首轮失败为新网关测试的换行正则未兼容 CRLF，以及已删除 `selfManage` 的双语残留键，修正后通过。
+
+Windows 最终低并发 workspace Rust 测试 7,580 通过、60 忽略、零失败，退出码 0，统计排除子进程重复输出；`cargo local-check`、格式与 relay Clippy 通过；`cargo audit` 无阻断漏洞，保留 12 项允许告警（8 unmaintained、3 unsound、1 yanked）。首轮编译修正上游签名变化后的示例参数、CORS 参数、Arc 设置与重复夹具；首轮测试失败定位为上游语义与个人合并差异：目录并入的原生模型 `gpt-5.6-luna` 及图片能力断言、外部皮肤运行时插槽标记、Anthropic 无正文终止夹具、Responses 无 HTTP EOF 回执断言、非 ASCII 供应商传输别名；相关断言按个人契约和上游新语义适配后全量通过。
+
+测试只使用临时副本和隔离状态，不修改活动用户配置或唯一数据库；真实宿主在线账号、浏览器界面复核、macOS/Linux 原生构建安装升级未在本机验收，跨平台产包与运行以最终 `personal` 提交的 push CI 为准。

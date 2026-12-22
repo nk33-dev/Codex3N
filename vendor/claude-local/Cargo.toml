@@ -1,7 +1,7 @@
 [package]
 name = "claude-local"
 description = "Claude Desktop 完整功能模式核心：本地兼容服务、证书、profile 切换与启动"
-version = "0.1.18"
+version = "0.1.20"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/BigPizzaV3/ClaudeMom"

@@ -3,7 +3,8 @@
 //! 皮肤只在 Codex App 里有意义，界面只放在 Codex 里；管理器只留「恢复默认皮肤」这个急救入口。
 //! 每个动作调管理器原来用的同一组 Tauri 命令函数（主题库、市场、社区、激活、恢复），不另写一份：
 //!
-//! - `overview`：开关状态 + 主题库（不含本地路径）
+//! - `overview`：安装与开关状态。未安装时不读主题库。
+//! - `installModule` / `uninstallModule`：仅安装渲染模块，或卸载并清理旧版示例壁纸。
 //! - `preview {key}`：主题库里某个主题的预览图（data URL）；路径由服务端按 key 找，页面给不了路径
 //! - `activate {key}`：打开皮肤并应用这个主题（同管理器「应用所选主题」：先存开关，再激活）
 //! - `restore`：关掉皮肤、恢复 Codex 原始外观
@@ -25,6 +26,7 @@ use base64::Engine;
 use codex_plus_core::dream_skin_library::{
     DreamSkinThemeDraft, DreamSkinThemeKind, DreamSkinThemeLibrary,
 };
+use codex_plus_core::dream_skin_market::sample;
 use codex_plus_core::settings::{DreamSkinThemeConfig, SettingsStore};
 use codex_plus_core::status::StatusStore;
 use serde_json::{Value, json};
@@ -35,6 +37,8 @@ use crate::commands;
 const UPLOAD_LIMIT: usize = 50 * 1024 * 1024;
 /// 预览图只给图片，太大的不内联（页面显示占位）。
 const PREVIEW_LIMIT: u64 = 8 * 1024 * 1024;
+// 防止卸载返回后，另一个窗口里先发出的示例下载才落盘。
+static SKIN_INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn bridge_request(payload: Value) -> anyhow::Result<Value> {
     let action = payload
@@ -58,6 +62,24 @@ pub async fn bridge_request(payload: Value) -> anyhow::Result<Value> {
             let result =
                 commands::restore_dream_skin(runtime_request(debug_port, helper_port)).await;
             with_overview(serde_json::to_value(result)?)
+        }
+        "installModule" | "uninstallModule" | "installSample" | "uninstallSample" => {
+            anyhow::ensure!(
+                payload.get("confirmed").and_then(Value::as_bool) == Some(true),
+                "请先确认皮肤操作"
+            );
+            let _guard = SKIN_INSTALL_LOCK.lock().await;
+            match action {
+                "installModule" | "uninstallModule" => change_module(action == "installModule")?,
+                _ => {
+                    anyhow::ensure!(
+                        action != "installSample"
+                            || SettingsStore::default().load()?.dream_skin_installed(),
+                        "请先安装皮肤拓展"
+                    );
+                    change_sample(action == "installSample").await?
+                }
+            }
         }
         "transparency" => set_transparency(payload.get("value")).await?,
         "wallpaperAdjust" => set_wallpaper_adjust(&payload).await?,
@@ -92,6 +114,7 @@ pub async fn bridge_request(payload: Value) -> anyhow::Result<Value> {
         }
         "rename" => library_value(commands::rename_dream_skin_theme(text("id"), text("name")))?,
         "delete" => library_value(commands::delete_dream_skin_theme(text("id")))?,
+        "restoreBuiltin" => library_value(commands::restore_builtin_dream_skin_theme())?,
         "market" => serde_json::to_value(commands::refresh_dream_skin_market().await)?,
         "installMarket" => {
             serde_json::to_value(commands::install_dream_skin_market_theme(text("id")).await)?
@@ -128,7 +151,16 @@ pub async fn bridge_request(payload: Value) -> anyhow::Result<Value> {
     // 开关、当前主题都存在设置里：让管理器界面跟着刷新。
     if matches!(
         action,
-        "activate" | "restore" | "save" | "rename" | "delete" | "transparency" | "wallpaperAdjust"
+        "installModule"
+            | "uninstallModule"
+            | "activate"
+            | "restore"
+            | "save"
+            | "rename"
+            | "delete"
+            | "restoreBuiltin"
+            | "transparency"
+            | "wallpaperAdjust"
     ) {
         codex_plus_core::settings::notify_external_settings_change();
     }
@@ -197,11 +229,106 @@ fn library_themes(library: &DreamSkinThemeLibrary) -> Value {
     )
 }
 
+fn save_module_choice(
+    store: &SettingsStore,
+    directory: &Path,
+    install: bool,
+) -> anyhow::Result<()> {
+    if install {
+        store.update(json!({ "codexAppDreamSkinInstalled": true }))?;
+    } else {
+        store.update(json!({
+            "codexAppDreamSkinInstalled": false,
+            "codexAppDreamSkinEnabled": false,
+            "codexAppDreamSkinPaused": false,
+        }))?;
+        // 只认校验通过的官方文件。用户主题和上传媒体不属于这个拓展。
+        if sample::installed(directory).is_some() {
+            sample::uninstall(directory)?;
+        }
+    }
+    Ok(())
+}
+
+fn change_module(install: bool) -> anyhow::Result<Value> {
+    let store = SettingsStore::default();
+    let directory = codex_plus_core::paths::default_app_state_dir();
+    if !install {
+        codex_plus_core::dream_skin::sync_default_dream_skin_base_theme(
+            false,
+            &DreamSkinThemeConfig::default(),
+        )?;
+    }
+    save_module_choice(&store, &directory, install)?;
+    let message = if install {
+        "皮肤拓展已安装。启用后才会改变外观。"
+    } else {
+        "皮肤拓展已卸载。个人主题和素材已保留。"
+    };
+    Ok(with_overview(json!({ "status": "ok", "message": message })))
+}
+
+async fn change_sample(install: bool) -> anyhow::Result<Value> {
+    let directory = codex_plus_core::paths::default_app_state_dir();
+    let result = if install {
+        sample::install(&directory).await
+    } else {
+        sample::uninstall(&directory)
+    };
+    if result.is_err() {
+        let message = if install {
+            "安装失败，请检查 GitHub 连接及示例文件。"
+        } else {
+            "无法确认示例壁纸文件，已保留原文件。"
+        };
+        return Ok(with_overview(
+            json!({ "status": "failed", "message": message }),
+        ));
+    }
+    // 不改用户的主题、皮肤开关或自定义图片。只有正在用默认背景时才需要推送。
+    let settings = SettingsStore::default().load()?;
+    if settings.enhancements_enabled
+        && settings.codex_app_dream_skin_enabled
+        && !settings.codex_app_dream_skin_paused
+        && settings.codex_app_dream_skin_image_path.trim().is_empty()
+    {
+        let (debug_port, helper_port) = launch_ports();
+        if codex_plus_core::dream_skin_runtime::apply_dream_skin_live(debug_port, helper_port)
+            .await
+            .is_err()
+        {
+            return Ok(with_overview(json!({
+                "status": "pending_restart", "message": "已保存，重启 Codex 后生效。",
+                "savedForNextLaunch": true,
+            })));
+        }
+    }
+    Ok(with_overview(json!({ "status": "ok", "message": "" })))
+}
+
 fn overview() -> Value {
     let settings = SettingsStore::default().load().unwrap_or_default();
-    let (themes, message) = match current_library() {
-        Ok(library) => (library_themes(&library), String::new()),
-        Err(error) => (json!([]), format!("读取主题库失败：{error}")),
+    let sample_installed =
+        sample::installed(&codex_plus_core::paths::default_app_state_dir()).is_some();
+    if !settings.dream_skin_installed() && !sample_installed {
+        return json!({
+            "status": "ok", "message": "", "moduleInstalled": false,
+            "enabled": false, "paused": false, "sampleInstalled": false,
+            "builtinHidden": false,
+            "enhancementsEnabled": settings.enhancements_enabled, "themes": [],
+        });
+    }
+    let (themes, builtin_hidden, message) = match current_library() {
+        Ok(library) => (
+            library_themes(&library),
+            library.builtin_hidden,
+            String::new(),
+        ),
+        Err(error) => (
+            json!([]),
+            settings.codex_app_dream_skin_builtin_hidden,
+            format!("读取主题库失败：{error}"),
+        ),
     };
     json!({
         "status": if message.is_empty() { "ok" } else { "failed" },
@@ -209,6 +336,9 @@ fn overview() -> Value {
         "enabled": settings.codex_app_dream_skin_enabled,
         "paused": settings.codex_app_dream_skin_paused,
         "enhancementsEnabled": settings.enhancements_enabled,
+        "moduleInstalled": true,
+        "sampleInstalled": sample_installed,
+        "builtinHidden": builtin_hidden,
         "activeName": settings.codex_app_dream_skin_theme_config.name,
         "userTransparency": settings.codex_app_dream_skin_user_transparency,
         "wallpaperAdjust": {
@@ -228,10 +358,13 @@ fn with_overview(mut value: Value) -> Value {
     let fresh = overview();
     if let (Some(target), Some(source)) = (value.as_object_mut(), fresh.as_object()) {
         for key in [
+            "moduleInstalled",
             "enabled",
             "paused",
             "enhancementsEnabled",
             "activeName",
+            "sampleInstalled",
+            "builtinHidden",
             "userTransparency",
             "wallpaperAdjust",
             "transparencySupported",
@@ -256,6 +389,17 @@ fn preview(key: &str) -> Value {
     let Some(theme) = library.themes.iter().find(|theme| theme.key == key) else {
         return json!({ "status": "failed", "message": "主题不存在" });
     };
+    if theme.builtin {
+        let url = sample::installed(&codex_plus_core::paths::default_app_state_dir())
+            .map(|(mime, bytes)| {
+                format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            })
+            .unwrap_or_default();
+        return json!({ "status": "ok", "key": key, "url": url });
+    }
     match image_data_url(Path::new(theme.preview_path.trim())) {
         Some(url) => json!({ "status": "ok", "key": key, "url": url }),
         None => json!({ "status": "ok", "key": key, "url": "" }),
@@ -296,7 +440,7 @@ fn draft_for_key(key: &str) -> anyhow::Result<DreamSkinThemeDraft> {
             builtin: true,
         });
     }
-    if theme.active || theme.kind == DreamSkinThemeKind::ActiveUnsaved {
+    if theme.kind == DreamSkinThemeKind::ActiveUnsaved {
         return Ok(library.active_draft);
     }
     codex_plus_core::dream_skin_library::load_stored_dream_skin_theme(
@@ -424,7 +568,7 @@ async fn set_wallpaper_adjust(payload: &Value) -> anyhow::Result<Value> {
 }
 
 /// 保存自定义主题：媒体只认页面上传的文件内容，没传就沿用主题库里这个主题现有的媒体
-/// （内置或新主题没有就用默认图）。
+/// （内置或新主题没有就用默认图）。编辑内置主题时走就地替换（新 stored ID + 隐藏内置）。
 fn save(payload: &Value) -> anyhow::Result<Value> {
     let config: DreamSkinThemeConfig = serde_json::from_value(
         payload
@@ -432,19 +576,23 @@ fn save(payload: &Value) -> anyhow::Result<Value> {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("缺少主题配置"))?,
     )?;
+    let replace_builtin = payload
+        .get("replaceBuiltin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || codex_plus_core::dream_skin_library::is_builtin_theme_id(&config.id);
+    let state_dir = codex_plus_core::paths::default_app_state_dir();
     let upload = match payload.get("media") {
-        Some(media) if !media.is_null() => Some(Upload::from_payload(
-            payload,
-            "media",
-            &codex_plus_core::paths::default_app_state_dir(),
-        )?),
+        Some(media) if !media.is_null() => {
+            Some(Upload::from_payload(payload, "media", &state_dir)?)
+        }
         _ => None,
     };
     let image_path = match &upload {
         Some(upload) => upload.path.to_string_lossy().to_string(),
+        None if replace_builtin => String::new(),
         None => codex_plus_core::dream_skin_library::load_stored_dream_skin_theme(
-            &codex_plus_core::paths::default_app_state_dir(),
-            &config.id,
+            &state_dir, &config.id,
         )
         .map(|stored| stored.image_path)
         .unwrap_or_else(|_| {
@@ -457,12 +605,28 @@ fn save(payload: &Value) -> anyhow::Result<Value> {
             }
         }),
     };
-    let result = commands::save_dream_skin_theme(DreamSkinThemeDraft {
+    let draft = DreamSkinThemeDraft {
         config,
         image_path,
-        builtin: false,
-    });
-    library_value(result)
+        builtin: replace_builtin,
+    };
+    match codex_plus_core::dream_skin_library::save_dream_skin_theme_with_settings(
+        &state_dir,
+        &SettingsStore::default(),
+        &draft,
+        replace_builtin,
+    ) {
+        Ok(outcome) => Ok(with_overview(json!({
+            "status": "ok",
+            "message": "Dream Skin 主题已保存。",
+            "savedId": outcome.summary.id,
+            "savedKey": outcome.summary.key,
+        }))),
+        Err(error) => Ok(with_overview(json!({
+            "status": "failed",
+            "message": format!("保存 Dream Skin 主题失败：{error}"),
+        }))),
+    }
 }
 
 /// 页面上传的文件：落到状态目录下上传区的独立子目录，用完连目录一起删。
@@ -549,6 +713,56 @@ mod tests {
 
     fn media(name: &str, bytes: &[u8]) -> Value {
         json!({ "media": { "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) } })
+    }
+
+    #[test]
+    fn skin_install_and_removal_require_explicit_confirmation() {
+        for action in [
+            "installSample",
+            "uninstallSample",
+            "installModule",
+            "uninstallModule",
+        ] {
+            for confirmed in [Value::Null, json!("true"), json!(false)] {
+                let result = tauri::async_runtime::block_on(bridge_request(json!({
+                    "action": action, "confirmed": confirmed,
+                })));
+                assert!(result.unwrap_err().to_string().contains("请先确认"));
+            }
+        }
+    }
+
+    #[test]
+    fn skin_installation_is_independent_of_activation_and_preserves_custom_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let store = SettingsStore::new(root.join("settings.json"));
+        assert!(!store.load().unwrap().dream_skin_installed());
+        save_module_choice(&store, root, true).unwrap();
+        let installed = store.load().unwrap();
+        assert!(installed.dream_skin_installed());
+        assert!(!installed.codex_app_dream_skin_enabled);
+        assert!(!root.join("dream-skin").exists());
+        let own = root.join("my-theme.png");
+        std::fs::write(&own, b"custom").unwrap();
+        store
+            .update(json!({
+                "codexAppDreamSkinEnabled": true, "codexAppDreamSkinPaused": true,
+                "codexAppDreamSkinImagePath": own.to_string_lossy(),
+            }))
+            .unwrap();
+        save_module_choice(&store, root, false).unwrap();
+        let removed = store.load().unwrap();
+        assert!(!removed.dream_skin_installed());
+        assert!(!removed.codex_app_dream_skin_enabled);
+        assert!(!removed.codex_app_dream_skin_paused);
+        assert_eq!(
+            removed.codex_app_dream_skin_image_path,
+            own.to_string_lossy()
+        );
+        assert_eq!(std::fs::read(&own).unwrap(), b"custom");
+        save_module_choice(&store, root, true).unwrap();
+        assert!(!store.load().unwrap().codex_app_dream_skin_enabled);
     }
 
     #[test]

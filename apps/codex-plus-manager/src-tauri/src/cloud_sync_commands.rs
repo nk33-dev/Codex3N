@@ -127,7 +127,8 @@ pub async fn cloud_sync_request(
         }
         "listSkillResources" => {
             let resources = tauri::async_runtime::spawn_blocking(|| {
-                let manager = crate::commands::default_skills_manager();
+                let manager = crate::commands::default_skills_manager()
+                    .map_err(|_| "读取本机 Skill 清单失败")?;
                 let entries = manager
                     .try_local_inventory()
                     .map_err(|_| "读取本机 Skill 清单失败")?;
@@ -138,6 +139,7 @@ pub async fn cloud_sync_request(
             })
             .await
             .map_err(|_| "读取本机 Skill 清单失败")??;
+
             Ok(json!({"resources": resources}))
         }
         "checkResource" | "previewResource" => {

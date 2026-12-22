@@ -260,6 +260,47 @@ test("complete voice and Stepwise panels share the enhancement form and save act
   }
 });
 
+test("every catalog description has a Traditional Chinese counterpart for the injected settings page", () => {
+  // 注入设置页的繁中模式按 catalog 的 descriptionTw 字段下发长说明（管理器不读），
+  // 缺一条繁中用户在繁中界面就会看到简中长文，这里守住覆盖。
+  const missing: string[] = [];
+  for (const group of enhancementCatalog.groups) {
+    if (group.description?.trim() && !group.descriptionTw?.trim()) missing.push(`group ${group.id}`);
+  }
+  for (const item of enhancementCatalog.items) {
+    if (item.description.trim() && !item.descriptionTw?.trim()) missing.push(`item ${item.key}`);
+    if (item.descriptionWhenEnhancementsOn?.trim() && !item.descriptionWhenEnhancementsOnTw?.trim()) {
+      missing.push(`item ${item.key} (whenOn)`);
+    }
+  }
+  for (const builtin of enhancementCatalog.builtins) {
+    if (builtin.description.trim() && !builtin.descriptionTw?.trim()) missing.push(`builtin ${builtin.id}`);
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("the two session data settings are manager-only catalog metadata with matching English translations", () => {
+  const keys = ["sessionSourceRules", "sessionRetentionPolicies"];
+  assert.deepEqual(enhancementCatalog.dataSettings?.map(({ key }) => key).sort(), [...keys].sort());
+  assert.equal(findEnhancementDataSetting("enhancementsEnabled"), undefined);
+
+  const strings = enhancementCatalogStrings();
+  for (const key of keys) {
+    const setting = findEnhancementDataSetting(key);
+    assert.ok(setting);
+    assert.equal(enhancementGroup(setting.group).id, "chat");
+    assert.equal(setting.surface, "manager");
+    assert.equal(setting.editor, key);
+    assert.ok(!enhancementCatalog.items.some((item) => item.key === key));
+    assert.ok(!enhancementCatalog.builtins.some((entry) => entry.id === key || entry.setting === key));
+    assert.ok(setting.title.trim() && setting.description.trim());
+    assert.ok(strings.includes(setting.title) && strings.includes(setting.description));
+    assert.ok(setting.titleEn?.trim() && setting.descriptionEn?.trim());
+    assert.equal(EN_PLAIN[setting.title], setting.titleEn);
+    assert.equal(EN_PLAIN[setting.description], setting.descriptionEn);
+  }
+});
+
 test("local speech download requires a configuration button click and mount only reads status", () => {
   const panel = component("DictationSettingsPanel");
   const button = elements(panel).find((element) => attribute(element, "onClick")?.includes("downloadLocalModel()"));

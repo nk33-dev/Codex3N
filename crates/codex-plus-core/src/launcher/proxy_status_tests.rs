@@ -103,12 +103,8 @@ async fn assert_completed_without_eof(wire: UpstreamWireApi, prefix: &[u8], chun
         "{output}"
     );
     assert!(!output.contains("event: response.failed"), "{output}");
-    if wire == UpstreamWireApi::Responses {
-        assert_eq!(
-            final_usage.map(|final_usage| final_usage.usage),
-            Some(usage)
-        );
-    }
+    // 没有 HTTP 结束证据时，receiver 只保留请求日志用量，不登记最终响应回执。
+    assert!(final_usage.is_none(), "{wire:?}");
 }
 
 #[tokio::test]
@@ -155,6 +151,9 @@ async fn anthropic_message_stop_clears_live_request_without_http_eof() {
         &[],
         &[
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\",\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":4,\"output_tokens\":3}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_",
             "stop\"}\n\n",
         ],

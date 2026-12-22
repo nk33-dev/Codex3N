@@ -29,6 +29,7 @@ struct SearchStream<'a, S> {
     wait: UpstreamWait<'a>,
     log: &'a mut ProxyRequestLog,
     first_output_at_ms: Option<u64>,
+    delivery_verified: bool,
 }
 
 impl<S: SseSink> SearchStream<'_, S> {
@@ -57,7 +58,7 @@ impl<S: SseSink> SearchStream<'_, S> {
 pub(super) async fn forward_web_search_protocol_proxy_stream(
     sink: &mut impl SseSink,
     upstream: &mut crate::protocol_proxy::UpstreamProxyResponse,
-    context: crate::protocol_proxy::WebSearchExecutionContext,
+    context: Box<crate::protocol_proxy::WebSearchExecutionContext>,
     session_headers: crate::protocol_proxy::ProxySessionHeaders<'_>,
     wait: UpstreamWait<'_>,
     terminal: &mut Option<crate::request_log::FinalResponseUsage>,
@@ -67,6 +68,7 @@ pub(super) async fn forward_web_search_protocol_proxy_stream(
         sink,
         wait,
         log,
+        delivery_verified: true,
         first_output_at_ms: upstream
             .request_trace
             .as_ref()
@@ -105,7 +107,7 @@ pub(super) async fn forward_web_search_protocol_proxy_stream(
     };
     if let Some(reason) = failure.as_deref() {
         stream.log.record_stream(Some(reason), None, None);
-    } else {
+    } else if stream.delivery_verified {
         *terminal = converter.final_response_usage();
     }
     Ok((failure, None, stream.first_output_at_ms))
@@ -114,12 +116,11 @@ pub(super) async fn forward_web_search_protocol_proxy_stream(
 async fn forward_web_search_after_headers(
     stream: &mut SearchStream<'_, impl SseSink>,
     converter: &mut crate::protocol_proxy::ChatSseToResponsesConverter,
-    context: crate::protocol_proxy::WebSearchExecutionContext,
+    context: Box<crate::protocol_proxy::WebSearchExecutionContext>,
     session_headers: crate::protocol_proxy::ProxySessionHeaders<'_>,
     first_response: reqwest::Response,
 ) -> anyhow::Result<Option<String>> {
-    let first_stream =
-        forward_web_search_chat_stream(stream, converter, first_response.bytes_stream());
+    let first_stream = forward_web_search_chat_stream(stream, converter, first_response);
     let first_failure = Box::pin(first_stream).await?;
     if let Some(reason) = first_failure {
         let _ = crate::diagnostic_log::append_diagnostic_log(
@@ -470,8 +471,7 @@ async fn forward_web_search_after_headers(
         converter.resume_after_web_search(&current_parsed.id);
         if followup.is_stream {
             let response = followup.take_response()?;
-            let followup_stream =
-                forward_web_search_chat_stream(stream, converter, response.bytes_stream());
+            let followup_stream = forward_web_search_chat_stream(stream, converter, response);
             if let Some(reason) = Box::pin(followup_stream).await? {
                 let _ = crate::diagnostic_log::append_diagnostic_log(
                     "web_search.failed",
@@ -635,15 +635,13 @@ async fn forward_web_search_after_headers(
     Ok(None)
 }
 
-async fn forward_web_search_chat_stream<S, T>(
+async fn forward_web_search_chat_stream(
     stream: &mut SearchStream<'_, impl SseSink>,
     converter: &mut crate::protocol_proxy::ChatSseToResponsesConverter,
-    mut chunks: S,
-) -> anyhow::Result<Option<String>>
-where
-    S: Stream<Item = Result<T, reqwest::Error>> + Unpin,
-    T: AsRef<[u8]>,
-{
+    response: reqwest::Response,
+) -> anyhow::Result<Option<String>> {
+    let check_body_end = super::needs_chat_body_end(&response);
+    let mut chunks = response.bytes_stream();
     while let Some(chunk) = stream.wait(chunks.next()).await? {
         let bytes = chunk.map_err(|error| error.without_url())?;
         observe_protocol_proxy_output(
@@ -659,8 +657,25 @@ where
         if converter.has_failed() {
             return Ok(Some("上游返回错误事件".to_string()));
         }
+        // 每轮以 [DONE] 为界。finish_reason 后还可能有用量，收到 [DONE] 后无需等 TCP 断开。
+        if converter.saw_done() {
+            if check_body_end && !super::chat_body_end_verified(&mut chunks).await {
+                stream.delivery_verified = false;
+            }
+            return Ok(None);
+        }
     }
-    Ok(None)
+    // EOF 前的 [DONE] 可能缺最后的空行，仍由各轮分别检查 [DONE] 和 finish_reason。
+    let last = converter.flush_eof();
+    if let Some(usage) = converter.request_usage() {
+        stream.log.entry.usage = Some(usage);
+    }
+    if !last.is_empty() {
+        stream.send(&last).await?;
+    }
+    Ok(converter
+        .has_failed()
+        .then(|| "上游返回错误事件".to_string()))
 }
 
 #[cfg(test)]

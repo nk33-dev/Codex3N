@@ -1,11 +1,14 @@
-// Verifies the English dictionary (src/i18n-en.ts) covers exactly the keys that
-// are actually referenced by t("…") / tf("…") calls in the frontend source — no
-// missing keys, no stale extras. Scanning real call sites (rather than trusting
-// tools/i18n-keys.json) means hand-added wrapped strings are validated too, not
-// just the codemod's output.
+// Verifies the dictionaries cover the keys actually referenced by t("…") /
+// tf("…") calls in the frontend source:
+//   - English (src/i18n-en.ts): exact match — no missing keys, no stale extras.
+//   - Traditional Chinese (src/i18n-zh-tw.ts): subset — every referenced key
+//     must convert (the generator unions EN dictionary keys with call sites,
+//     so extras beyond the scanned set are expected and not stale).
+// Scanning real call sites (rather than trusting tools/i18n-keys.json) means
+// hand-added wrapped strings are validated too, not just the codemod's output.
 //
 // Run after editing the dictionary, adding a t()/tf() call, or re-running the
-// codemod:
+// codemod / TW generator:
 //   node tools/i18n-verify.mjs
 
 import { createRequire } from "node:module";
@@ -13,6 +16,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { TOUR_STEPS } from "../apps/codex-plus-manager/src/onboarding-model.ts";
+import { readRecordEntries } from "./i18n-scan.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -23,7 +27,7 @@ const ts = require("typescript");
 const SRC_FILES = readdirSync(path.join(appRoot, "src"), { recursive: true })
   .filter((name) => /\.tsx?$/.test(name) && !/\.test(?:[.-]|$)|\.d\.ts$/.test(name))
   .map((name) => "src/" + name.split(path.sep).join("/"))
-  .filter((name) => !name.endsWith("/i18n-en.ts"));
+  .filter((name) => !name.endsWith("/i18n-en.ts") && !name.endsWith("/i18n-zh-tw.ts"));
 
 // ── Collect the keys referenced by t()/tf() across the source. ──────────────
 const usedPlain = new Set();
@@ -111,33 +115,7 @@ for (const setting of catalog.dataSettings ?? []) {
 const dictSource = readFileSync(path.join(appRoot, "src", "i18n-en.ts"), "utf8");
 
 function recordKeys(varName) {
-  const re = new RegExp(`export const ${varName}\\s*:\\s*Record<string,\\s*string>\\s*=\\s*\\{`);
-  const match = re.exec(dictSource);
-  if (!match) throw new Error(`Could not find ${varName} in i18n-en.ts`);
-  const start = match.index + match[0].length - 1; // position of "{"
-  let depth = 0;
-  let i = start;
-  let inStr = null;
-  let escaped = false;
-  for (; i < dictSource.length; i++) {
-    const ch = dictSource[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === inStr) inStr = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") inStr = ch;
-    else if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) { i++; break; }
-    }
-  }
-  const literal = dictSource.slice(start, i);
-  // eslint-disable-next-line no-eval
-  const obj = (0, eval)(`(${literal})`);
-  return new Set(Object.keys(obj));
+  return new Set(readRecordEntries(dictSource, varName).map(([key]) => key));
 }
 
 let ok = true;
@@ -161,6 +139,24 @@ function check(label, usedSet, dictSet) {
 
 check("plain", usedPlain, recordKeys("EN_PLAIN"));
 check("template", usedTemplate, recordKeys("EN_TEMPLATE"));
+
+// ── Traditional Chinese coverage (subset check). ────────────────────────────
+const twSource = readFileSync(path.join(appRoot, "src", "i18n-zh-tw.ts"), "utf8");
+const twPlain = new Set(readRecordEntries(twSource, "TW_PLAIN").map(([key]) => key));
+const twTemplate = new Set(readRecordEntries(twSource, "TW_TEMPLATE").map(([key]) => key));
+
+function checkCovered(label, usedSet, dictSet) {
+  const missing = [...usedSet].filter((k) => !dictSet.has(k));
+  console.log(`${label}: ${usedSet.size} referenced, ${dictSet.size} translated`);
+  if (missing.length) {
+    ok = false;
+    console.log(`  MISSING from dictionary (${missing.length}):`);
+    for (const k of missing) console.log(`    ${JSON.stringify(k)}`);
+  }
+}
+
+checkCovered("plain (zh-TW)", usedPlain, twPlain);
+checkCovered("template (zh-TW)", usedTemplate, twTemplate);
 
 if (!ok) {
   console.error("\nDictionary does not match t()/tf() usage in source.");

@@ -161,7 +161,7 @@ function scanRuntime() {
   const start = renderer.indexOf("  const codexPlusAllScanWork =");
   const end = renderer.indexOf("  /**\n   * 侧边栏入口的启动补扫", start);
   assert.ok(start > 0 && end > start);
-  const api = compile(source("runScheduledScan", "pruneRemovedSessionActions", "pruneSessionMoreMenus", "disposeSessionMoreMenu", "closeSessionMoreMenu") + renderer.slice(start, end) + source("scan"), {
+  const api = compile(source("optimizeSidebarScroll", "sidebarRowContentOnly", "onSidebarScroll", "lastSidebarScrollAt", "sidebarScanDeadline", "runScheduledScan", "pruneRemovedSessionActions", "pruneSessionMoreMenus", "disposeSessionMoreMenu", "closeSessionMoreMenu") + renderer.slice(start, end) + source("scan"), {
     window, document, ...time, clearInterval: time.clearTimeout, conversationViewState: state,
     pruneRemovedCodexPlusUiSlots: () => false,
     selectors: { sidebarThread: "[data-app-action-sidebar-thread-id]", conversationViewScrollContainer: ".thread-scroll-container", conversationViewFooter: "[data-thread-scroll-footer]", appHeader: "header" },

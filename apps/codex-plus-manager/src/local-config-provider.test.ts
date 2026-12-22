@@ -5,6 +5,7 @@ import ts from "typescript";
 import { readAppSource } from "./app-source.test-helper.ts";
 
 import { relayProfileWithNormalizedApiKeys } from "./provider-api-keys.ts";
+import { imageCompressionForProtocol } from "./compat-toggle-options.ts";
 
 test("官方供应商的本机配置在前端标准化后仍可编辑和切换", async () => {
   const source = (await readFile(new URL("./relay-profile-editing.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
@@ -14,7 +15,7 @@ test("官方供应商的本机配置在前端标准化后仍可编辑和切换",
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   // 接真实实现而不是桩：命名 Key 的归一化被同步合并弄丢过一次，桩会让这条回归隐身。
-  const runtime = new Function("relayProfileWithNormalizedApiKeys", `
+  const runtime = new Function("relayProfileWithNormalizedApiKeys", "imageCompressionForProtocol", `
     const relayProfileEditingHost = { defaultRelayBaseUrl: () => "" };
     const emptyContextSelection = () => ({}), normalizeContextSelection = () => ({});
     const normalizeRelayMode = value => value;
@@ -23,7 +24,7 @@ test("官方供应商的本机配置在前端标准化后仍可编辑和切换",
     const deriveRelayProfileFromFiles = value => value;
     ${compiled}
     return { normalizeRelayProfile, relayProfileUsesLiveFiles };
-  `)(relayProfileWithNormalizedApiKeys);
+  `)(relayProfileWithNormalizedApiKeys, imageCompressionForProtocol);
   const config = 'model = "gpt-5.5"\napproval_policy = "never"\n';
   const normalized = runtime.normalizeRelayProfile({
     id: "local", name: "系统默认", relayMode: "official", configContents: config,
@@ -43,7 +44,7 @@ test("标准化保留命名 Key 并让 apiKey 跟随当前项", async () => {
   const compiled = ts.transpileModule(tree.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text || "")).map(node => node.getText(tree)).join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const runtime = new Function("relayProfileWithNormalizedApiKeys", `
+  const runtime = new Function("relayProfileWithNormalizedApiKeys", "imageCompressionForProtocol", `
     const relayProfileEditingHost = { defaultRelayBaseUrl: () => "" };
     const emptyContextSelection = () => ({}), normalizeContextSelection = () => ({});
     const normalizeRelayMode = value => value;
@@ -53,7 +54,7 @@ test("标准化保留命名 Key 并让 apiKey 跟随当前项", async () => {
     const normalizeRelayModelRoutes = value => Array.isArray(value) ? value : [];
     ${compiled}
     return { normalizeRelayProfile };
-  `)(relayProfileWithNormalizedApiKeys);
+  `)(relayProfileWithNormalizedApiKeys, imageCompressionForProtocol);
 
   // 保存走整表覆盖，标准化这一步丢掉 apiKeys 就等于下次保存把用户的 Key 清空。
   const withKeys = runtime.normalizeRelayProfile({

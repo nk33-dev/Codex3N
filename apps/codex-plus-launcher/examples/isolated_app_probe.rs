@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
         )],
         provider_sync_enabled: false,
         relay_profiles_enabled: false,
-        codex_app_force_chinese_locale: true,
+        codex_app_force_chinese_locale: "zh-CN".to_string(),
         agent_pet: codex_plus_core::settings::AgentPetSettings {
             enabled: args.any(|arg| arg == "--pet"),
             ..Default::default()

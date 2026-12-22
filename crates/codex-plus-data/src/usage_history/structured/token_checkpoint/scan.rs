@@ -1,7 +1,7 @@
 use super::{
     SourceStamp, disk_full,
     ingest::SourceReader,
-    store::{Coverage, Store, executions::CompactionCursor},
+    store::{Coverage, SourceInventory, Store, executions::CompactionCursor},
 };
 use crate::usage_history::structured::{
     FileState, discover, discover_directories, index_budget::Budget,
@@ -50,6 +50,9 @@ pub(super) struct Scan {
 }
 
 pub(super) struct Report {
+    // 仅供合成基准测量真正从来源读入的字节，不包含 SQLite、stat 和解压后的膨胀量。
+    #[cfg(test)]
+    source_bytes: u64,
     pub(super) complete: bool,
     pub(super) can_classify: bool,
     pub(super) pending_sources: usize,
@@ -140,6 +143,8 @@ impl Scan {
         let mut affected = BTreeSet::new();
         let mut budget = Budget::new(std::iter::empty());
         let batch_bytes = budget.read_left;
+        #[cfg(test)]
+        let mut source_bytes = 0;
         let mut finish_appends = false;
         let backlogged = !self.remaining.is_empty();
         let recheck_missing =
@@ -192,7 +197,14 @@ impl Scan {
             }
             if self.issues == 0 {
                 match store.sealed_queued_sources(self.remaining.make_contiguous()) {
-                    Ok((sealed, gaps, growing, unchecked, prefixes)) => {
+                    Ok(SourceInventory {
+                        sealed,
+                        gaps,
+                        growing,
+                        unchecked,
+                        scoped_prefixes,
+                        has_copies,
+                    }) => {
                         for (path, &stamp) in sealed.iter().chain(&unchecked) {
                             if path.starts_with(&sessions_dir)
                                 && path.extension().is_some_and(|ext| ext == "jsonl")
@@ -203,7 +215,7 @@ impl Scan {
                             }
                         }
                         self.sealed_queue = sealed.into_keys().collect();
-                        self.legacy_prefixes = prefixes;
+                        self.legacy_prefixes = scoped_prefixes;
                         self.issues += gaps.len();
                         self.scoped_count_gaps = gaps;
                         current_inventory = true;
@@ -214,6 +226,27 @@ impl Scan {
                             });
                             self.sealed_queue
                                 .retain(|path| previous_queue.contains(path));
+                        }
+                        // 盘点已完整校验检查点、身份、大小和修改时间。若本轮只剩能在一批内读取
+                        // 的普通追加，未变化的原件无需再逐一恢复，避免每 256 个文件再扫一次目录。
+                        // 移动、替换、副本、未完成行与旧格式复核仍走完整队列。
+                        if !recheck_missing
+                            && self.missing.is_empty()
+                            && !self.more_missing
+                            && !self.retirement_blocked()
+                            && self.issues == 0
+                            && self.waiting_for_newline.is_empty()
+                            && self.legacy_prefixes.is_empty()
+                            && unchecked.is_empty()
+                            && !has_copies
+                            && self.remaining.len() == self.sealed_queue.len() + growing.len()
+                            && growing.len() <= SOURCES_PER_ROUND
+                            && growing.values().copied().fold(0u64, u64::saturating_add)
+                                < batch_bytes
+                        {
+                            self.remaining
+                                .retain(|path| !self.sealed_queue.contains(path));
+                            self.sealed_queue.clear();
                         }
                         // 不再增长的近期会话也可能在等待关联归档的旧前缀复核。
                         let recent_since = self
@@ -251,7 +284,8 @@ impl Scan {
                             && self.remaining.len() == self.sealed_queue.len() + growing.len()
                         {
                             // 再留一个字节探测 EOF；每批仍按普通预算提交。
-                            let observed = growing.values().sum::<u64>().saturating_add(1);
+                            let observed =
+                                growing.values().copied().fold(1u64, u64::saturating_add);
                             if observed > batch_bytes && observed <= reconciliation_limit as u64 {
                                 budget.read_left = observed;
                                 budget.source_left = observed;
@@ -510,6 +544,10 @@ impl Scan {
             );
             budget.read_left -= consumed.0;
             budget.source_left -= consumed.1;
+            #[cfg(test)]
+            {
+                source_bytes += consumed.1;
+            }
             if revisit {
                 live_bytes -= consumed.0;
                 live_source_bytes -= consumed.1;
@@ -759,6 +797,8 @@ impl Scan {
             *self = Self::default();
         }
         Report {
+            #[cfg(test)]
+            source_bytes,
             complete: !write_blocked
                 && pending_sources == 0
                 && issues == 0

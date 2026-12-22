@@ -45,9 +45,11 @@ test("托盘面板的关闭按钮只收起窗口，退出按钮独立退出 Code
     "./agent-focus-store": { useAgentFocus: () => null },
     "./agent-focus-model": { providersHidden: () => false },
     "./use-escape-layer": { useEscapeLayer: () => {} },
+    "./enhancement-catalog": { enhancementPlatformFromUserAgent: () => "windows" },
   };
   const context = vm.createContext({
     React: { createElement: (type: unknown, props: object, ...children: unknown[]) => ({ type, props: { ...props, children } }) },
+    navigator: { userAgent: "Windows" },
     exports: {},
     require: (name: string) => modules[name] ?? new Proxy({}, { get: (_, key) => String(key) }),
   });
@@ -277,9 +279,10 @@ test("托盘轻量模式复用保存入口，语言更新后仍保留同一个�
   const rust = read("../src-tauri/src/lib.rs");
   assert.match(rust, /CheckMenuItem::with_id\(/);
   assert.match(rust, /TRAY_MENU_LIGHTWEIGHT[\s\S]*lightweight::request_from_tray\(app\)/);
-  assert.match(rust, /Menu::with_items\(app, &\[&show_item, &lightweight_item, &quit_item\]\)/);
+  assert.match(rust, /Menu::with_items\(app, &\[&show, &windows, lightweight, &quit\]\)/);
   assert.match(rust, /lightweight\.set_text\(&lightweight_label\)/);
-  assert.match(rust, /Menu::with_items\(&app, &\[&show, &\*lightweight, &quit\]\)/);
+  assert.match(rust, /Menu::with_items\(app, &\[&show, lightweight, &quit\]\)/);
+  assert.match(rust, /tray_menu_items\(app\.handle\(\), "显示主窗口", "Codex 窗口", "退出程序"\)/);
   const lightweight = read("../src-tauri/src/lightweight.rs");
   assert.match(lightweight, /crate::sync_lightweight_tray\(&handle\)/);
   assert.match(lightweight, /app\.emit\(MODE_CHANGED_EVENT, enabled\)/);

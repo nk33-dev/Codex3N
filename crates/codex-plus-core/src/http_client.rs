@@ -15,12 +15,19 @@ fn normalized_user_agent(user_agent: &str) -> String {
 const CLIENT_POOL_CAPACITY: usize = 16;
 
 /// 池内 client 的身份：通用 client 按 UA 区分，VLM client 按超时参数区分。
+/// 解析后的代理目标：显式直连，或带好排除表的显式代理。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ResolvedProxy {
+    Direct,
+    Explicit { url: String, no_proxy: String },
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ClientKey {
     UserAgent {
         loopback: bool,
         user_agent: String,
-        proxy: Option<String>,
+        proxy: Option<ResolvedProxy>,
         connect: Option<std::time::Duration>,
         total: Option<std::time::Duration>,
     },
@@ -81,7 +88,7 @@ fn pooled_client(loopback: bool, user_agent: &str) -> anyhow::Result<reqwest::Cl
 fn configured_client(
     loopback: bool,
     user_agent: &str,
-    proxy: Option<String>,
+    proxy: Option<ResolvedProxy>,
     connect: Option<std::time::Duration>,
     total: Option<std::time::Duration>,
 ) -> anyhow::Result<reqwest::Client> {
@@ -92,15 +99,13 @@ fn configured_client(
         connect,
         total,
     };
-    let loopback = loopback
-        || proxy
-            .as_deref()
-            .is_some_and(crate::relay_proxy::is_direct_proxy);
-    let proxy = proxy
-        .filter(|_| !loopback)
-        .map(reqwest::Proxy::all)
-        .transpose()?
-        .map(|proxy| proxy.no_proxy(no_proxy_with_loopback()));
+    let loopback = loopback || matches!(proxy, Some(ResolvedProxy::Direct));
+    let proxy = match proxy {
+        Some(ResolvedProxy::Explicit { url, no_proxy }) if !loopback => {
+            Some(reqwest::Proxy::all(url)?.no_proxy(reqwest::NoProxy::from_string(&no_proxy)))
+        }
+        _ => None,
+    };
     pooled_with(key, |user_agent| {
         let mut builder = reqwest::Client::builder();
         if let Some(timeout) = connect {
@@ -165,12 +170,7 @@ fn pooled_with(
     let loopback = match &key {
         ClientKey::UserAgent {
             loopback, proxy, ..
-        } => {
-            *loopback
-                || proxy
-                    .as_deref()
-                    .is_some_and(crate::relay_proxy::is_direct_proxy)
-        }
+        } => *loopback || matches!(proxy, Some(ResolvedProxy::Direct)),
         ClientKey::Vlm { loopback, .. } => *loopback,
     };
     let user_agent = match &key {
@@ -217,24 +217,55 @@ pub(crate) fn apply_configured_ca_certificate(
     Ok(builder)
 }
 
-fn no_proxy_with_loopback() -> Option<reqwest::NoProxy> {
-    let inherited = std::env::var("NO_PROXY")
-        .or_else(|_| std::env::var("no_proxy"))
-        .unwrap_or_default();
-    reqwest::NoProxy::from_string(&crate::proxy::codex_launch_no_proxy_from(&inherited, None))
+/// 手动把系统代理交给 reqwest 会关闭其自动排除规则。Windows 需要和启动的
+/// Codex 一样继承 ProxyOverride；独立代理仍只遵守 NO_PROXY 和回环排除（#3220）。
+fn relay_no_proxy(system: bool) -> String {
+    let exclusions = if cfg!(windows) && system {
+        crate::proxy::codex_launch_no_proxy()
+    } else {
+        let inherited = std::env::var("NO_PROXY")
+            .or_else(|_| std::env::var("no_proxy"))
+            .unwrap_or_default();
+        crate::proxy::codex_launch_no_proxy_from(&inherited, None)
+    };
+    // 与按目标地址判断的 IpAddr::is_loopback 一致，覆盖自建服务用的 127.0.0.2 等。
+    format!("{exclusions},127.0.0.0/8")
 }
 
-fn resolved_proxy(profile_id: Option<&str>, url: Option<&str>) -> Option<String> {
-    profile_id
-        .and_then(crate::relay_proxy::configured_proxy_for_profile)
-        .or_else(|| match url {
-            Some(url) => crate::proxy::detect_system_proxy_for_url(url),
-            None => crate::proxy::detect_system_proxy(),
+fn explicit_proxy(url: String, system: bool) -> ResolvedProxy {
+    if crate::relay_proxy::is_direct_proxy(&url) {
+        ResolvedProxy::Direct
+    } else {
+        ResolvedProxy::Explicit {
+            url,
+            no_proxy: relay_no_proxy(system),
+        }
+    }
+}
+
+fn environment_proxy() -> Option<String> {
+    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .into_iter()
+        .find_map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
         })
-        .or_else(|| std::env::var("HTTPS_PROXY").ok())
-        .or_else(|| std::env::var("https_proxy").ok())
-        .or_else(|| std::env::var("ALL_PROXY").ok())
-        .or_else(|| std::env::var("all_proxy").ok())
+}
+
+fn resolved_proxy(profile_id: Option<&str>, url: Option<&str>) -> Option<ResolvedProxy> {
+    if let Some(proxy) = profile_id.and_then(crate::relay_proxy::configured_proxy_for_profile) {
+        return Some(explicit_proxy(proxy, false));
+    }
+    let system = match url {
+        Some(url) => crate::proxy::detect_system_proxy_for_url(url),
+        None => crate::proxy::detect_system_proxy(),
+    };
+    // PAC / 系统代理明确给出直连时不能退到环境变量代理。
+    if let Some(proxy) = system {
+        return Some(explicit_proxy(proxy, true));
+    }
+    environment_proxy().map(|url| explicit_proxy(url, false))
 }
 
 fn relay_proxy_target_url(relay: &crate::settings::RelayProfile) -> Option<&str> {
@@ -252,11 +283,42 @@ fn relay_proxy_target_url(relay: &crate::settings::RelayProfile) -> Option<&str>
 fn resolved_relay_proxy(
     relay: &crate::settings::RelayProfile,
     target_url: Option<&str>,
-) -> Option<String> {
-    crate::relay_proxy::proxy_for_relay(relay).or_else(|| match target_url {
-        Some(url) => crate::proxy::detect_system_proxy_for_relay_url(url),
+) -> anyhow::Result<Option<ResolvedProxy>> {
+    // 模型列表等请求可直接使用 upstream_base_url，不经过写 config.toml 的校验。
+    crate::relay_config::validate_gateway_snapshot(relay)?;
+    if let Some(proxy) = crate::relay_proxy::proxy_for_relay(relay) {
+        return Ok(Some(explicit_proxy(proxy, false)));
+    }
+    let system = match target_url {
+        Some(url) => crate::proxy::relay_proxy_for_url(url),
         None => crate::proxy::detect_system_proxy(),
-    })
+    };
+    if let Some(proxy) = system {
+        return Ok(Some(explicit_proxy(proxy, true)));
+    }
+    Ok(environment_proxy().map(|url| explicit_proxy(url, false)))
+}
+
+fn builder_with_resolved_proxy(
+    builder: reqwest::ClientBuilder,
+    proxy: Option<ResolvedProxy>,
+) -> anyhow::Result<reqwest::ClientBuilder> {
+    match proxy {
+        Some(ResolvedProxy::Direct) => Ok(builder.no_proxy()),
+        Some(ResolvedProxy::Explicit { url, no_proxy }) => Ok(builder.proxy(
+            reqwest::Proxy::all(url)
+                .context("供应商代理地址无效")?
+                .no_proxy(reqwest::NoProxy::from_string(&no_proxy)),
+        )),
+        None => Ok(builder),
+    }
+}
+
+fn has_copilot_session_token(relay: &crate::settings::RelayProfile) -> bool {
+    relay
+        .custom_headers
+        .iter()
+        .any(|header| header.key.eq_ignore_ascii_case("copilot-session-token"))
 }
 
 pub fn proxied_client_with_timeouts(
@@ -326,18 +388,14 @@ pub fn client_for_relay_url(
     relay: &crate::settings::RelayProfile,
     url: &str,
 ) -> anyhow::Result<reqwest::Client> {
+    crate::relay_config::validate_gateway_snapshot(relay)?;
     let loopback = url_targets_loopback(url);
-    configured_client(
-        loopback,
-        user_agent,
-        if loopback {
-            None
-        } else {
-            resolved_relay_proxy(relay, Some(url))
-        },
-        None,
-        None,
-    )
+    let proxy = if loopback {
+        None
+    } else {
+        resolved_relay_proxy(relay, Some(url))?
+    };
+    configured_client(loopback, user_agent, proxy, None, None)
 }
 
 pub(crate) fn protocol_proxy_client_for_relay(
@@ -356,16 +414,30 @@ pub(crate) fn protocol_proxy_client_for_relay_url(
     relay: &crate::settings::RelayProfile,
     target_url: &str,
 ) -> anyhow::Result<reqwest::Client> {
+    crate::relay_config::validate_gateway_snapshot(relay)?;
     let local = url_targets_loopback(target_url);
-    configured_client(
-        local,
-        user_agent,
-        (!local)
-            .then(|| resolved_relay_proxy(relay, Some(target_url)))
-            .flatten(),
-        crate::settings::configured_upstream_connect_timeout(),
-        None,
-    )
+    let proxy = if local {
+        None
+    } else {
+        resolved_relay_proxy(relay, Some(target_url))?
+    };
+    let connect = crate::settings::configured_upstream_connect_timeout();
+    // Copilot 单次选模授权只发给签发它的站点，禁止随重定向交给别的服务。
+    if has_copilot_session_token(relay) {
+        let mut builder = reqwest::Client::builder()
+            .user_agent(normalized_user_agent(user_agent))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(connect) = connect {
+            builder = builder.connect_timeout(connect);
+        }
+        let builder = if local {
+            builder.no_proxy()
+        } else {
+            builder_with_resolved_proxy(builder, proxy)?
+        };
+        return Ok(apply_configured_ca_certificate(builder)?.build()?);
+    }
+    configured_client(local, user_agent, proxy, connect, None)
 }
 
 pub fn proxied_client_for_relay(
@@ -393,8 +465,8 @@ pub fn proxied_client_for_url_with_redirect(
         .redirect(redirect);
     if url_targets_loopback(url) {
         builder = builder.no_proxy();
-    } else if let Some(proxy) = resolved_proxy(None, Some(url)) {
-        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    } else {
+        builder = builder_with_resolved_proxy(builder, resolved_proxy(None, Some(url)))?;
     }
     Ok(apply_configured_ca_certificate(builder)?.build()?)
 }
@@ -404,6 +476,7 @@ pub fn relay_client_with_redirect(
     relay: &crate::settings::RelayProfile,
     redirect: reqwest::redirect::Policy,
 ) -> anyhow::Result<reqwest::Client> {
+    crate::relay_config::validate_gateway_snapshot(relay)?;
     let url = if relay.upstream_base_url.trim().is_empty() {
         &relay.base_url
     } else {
@@ -415,8 +488,8 @@ pub fn relay_client_with_redirect(
     if url_targets_loopback(url) {
         return build_with_relay_proxy(builder.no_proxy(), None);
     }
-    let proxy = resolved_relay_proxy(relay, Some(url));
-    build_with_relay_proxy(builder, proxy.as_deref())
+    let proxy = resolved_relay_proxy(relay, Some(url))?;
+    Ok(apply_configured_ca_certificate(builder_with_resolved_proxy(builder, proxy)?)?.build()?)
 }
 
 pub fn build_with_relay_proxy(
@@ -426,15 +499,11 @@ pub fn build_with_relay_proxy(
     let proxy = proxy.map(str::trim).filter(|value| !value.is_empty());
     let builder = match proxy {
         Some(proxy) if crate::relay_proxy::is_direct_proxy(proxy) => builder.no_proxy(),
-        Some(proxy) => {
-            let no_proxy = no_proxy_with_loopback()
-                .or_else(|| reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
-            builder.proxy(
-                reqwest::Proxy::all(proxy)
-                    .context("供应商代理地址无效")?
-                    .no_proxy(no_proxy),
-            )
-        }
+        Some(proxy) => builder.proxy(
+            reqwest::Proxy::all(proxy)
+                .context("供应商代理地址无效")?
+                .no_proxy(reqwest::NoProxy::from_string(&relay_no_proxy(false))),
+        ),
         None => builder,
     };
     Ok(apply_configured_ca_certificate(builder)?.build()?)
@@ -444,12 +513,14 @@ pub fn build_for_relay(
     builder: reqwest::ClientBuilder,
     relay: &crate::settings::RelayProfile,
 ) -> anyhow::Result<reqwest::Client> {
+    crate::relay_config::validate_gateway_snapshot(relay)?;
     if url_targets_loopback(&relay.base_url) {
         build_with_relay_proxy(builder.no_proxy(), None)
     } else {
-        build_with_relay_proxy(
-            builder,
-            resolved_relay_proxy(relay, relay_proxy_target_url(relay)).as_deref(),
+        let proxy = resolved_relay_proxy(relay, relay_proxy_target_url(relay))?;
+        Ok(
+            apply_configured_ca_certificate(builder_with_resolved_proxy(builder, proxy)?)?
+                .build()?,
         )
     }
 }
@@ -565,7 +636,7 @@ mod tests {
         let client = super::configured_client(
             false,
             "explicit-direct-test",
-            Some("direct".into()),
+            Some(super::ResolvedProxy::Direct),
             None,
             Some(std::time::Duration::from_secs(5)),
         )
@@ -598,7 +669,10 @@ mod tests {
         let client = super::configured_client(
             true,
             "profile-loopback-test",
-            Some("http://127.0.0.1:1".into()),
+            Some(super::ResolvedProxy::Explicit {
+                url: "http://127.0.0.1:1".into(),
+                no_proxy: super::relay_no_proxy(false),
+            }),
             None,
             None,
         )

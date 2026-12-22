@@ -54,7 +54,7 @@ const demoSettings = {
   codexAppProxyRequestStatus: true,
   codexAppPasteFix: false,
   codexAppSlashSkillsBar: true,
-  codexAppForceChineseLocale: false,
+  codexAppForceChineseLocale: "off",
   codexAppThreadIdBadge: false,
   codexAppConversationView: false,
   codexAppThreadScrollRestore: true,
@@ -280,7 +280,7 @@ const overview = ok({
     debugger: { status: "disconnected", address: null, message: "等待 Codex 连接" },
     protocol_conversion_enabled: true,
   },
-  current_version: "2.9.13",
+  current_version: "2.9.16",
   update_status: "up_to_date",
   settings_path: "演示模式",
   logs_path: "演示模式",
@@ -366,25 +366,25 @@ const gateway = ok({
   // 模型组按 Agent 各自一份（#2972）：Codex 沿用共用的那份；Claude Code 单独配置过，
   // 其中 sub2api 站点没接入 Claude Code，那个成员留着但标成不可用。
   agentGroups: [
-    { agent: "codex", name: "Codex", connected: true, customized: false, unavailable: {}, groups: [
+    { agent: "codex", name: "Codex", connected: true, sharedFrom: {}, customized: false, unavailable: {}, groups: [
       { id: "coding", name: L("主力编程", "Main coding"), mode: "inOrder", sticky: "cache", members: [{ model: "chatgpt-pro/gpt-5.5", weight: 1 }, { model: "sub2api-pool/gpt-5.5", weight: 1 }, { model: "deepseek/deepseek-v4-pro", weight: 1 }] },
       { id: "budget", name: L("便宜轮换", "Budget rotation"), mode: "rotate", sticky: "session", members: [{ model: "deepseek/deepseek-v4-flash", weight: 2 }, { model: "zhipu/glm-5", weight: 1 }, { model: "kimi/kimi-k2-turbo", weight: 1 }] },
     ] },
-    { agent: "claude", name: "Claude Code", connected: true, customized: true, unavailable: { "sub2api-pool/deepseek-v4-pro": "未接入该 Agent" }, groups: [
+    { agent: "claude", name: "Claude Code", connected: true, sharedFrom: {}, customized: true, unavailable: { "sub2api-pool/deepseek-v4-pro": "未接入该 Agent" }, groups: [
       { id: "claude-main", name: L("Claude 主力", "Claude main"), mode: "inOrder", sticky: "cache", members: [{ model: "deepseek/deepseek-v4-pro", weight: 1 }, { model: "sub2api-pool/deepseek-v4-pro", weight: 1 }, { model: "newapi-pool/claude-sonnet-5-5", weight: 1 }] },
     ] },
-    { agent: "grok", name: "Grok", connected: false, customized: true, unavailable: {}, groups: [
+    { agent: "grok", name: "Grok", connected: false, sharedFrom: {}, customized: true, unavailable: {}, groups: [
       { id: "budget", name: L("便宜轮换", "Budget rotation"), mode: "rotate", sticky: "session", members: [{ model: "deepseek/deepseek-v4-flash", weight: 2 }, { model: "zhipu/glm-5", weight: 1 }, { model: "kimi/kimi-k2-turbo", weight: 1 }] },
     ] },
   ],
   autoGroups: [
-    { id: "auto:gpt-5.5", name: "gpt-5.5", mode: "usage", sticky: "cache", members: [{ model: "chatgpt-pro/gpt-5.5", weight: 1 }, { model: "sub2api-pool/gpt-5.5", weight: 1 }], hidden: false, customized: true },
-    { id: "auto:deepseek-v4-pro", name: "deepseek-v4-pro", mode: "inOrder", sticky: "cache", members: [{ model: "deepseek/deepseek-v4-pro", weight: 1 }, { model: "sub2api-pool/deepseek-v4-pro", weight: 1 }], hidden: false, customized: false },
-    { id: "auto:kimi-k2-turbo", name: "kimi-k2-turbo", mode: "inOrder", sticky: "cache", members: [{ model: "kimi/kimi-k2-turbo", weight: 1 }, { model: "newapi-pool/kimi-k2-turbo", weight: 1 }], hidden: false, customized: false },
+    { id: "auto:gpt-5.5", name: "gpt-5.5", mode: "usage", sticky: "cache", members: [{ model: "chatgpt-pro/gpt-5.5", weight: 1 }, { model: "sub2api-pool/gpt-5.5", weight: 1 }], hidden: false, customized: true, orderCustomized: false },
+    { id: "auto:deepseek-v4-pro", name: "deepseek-v4-pro", mode: "inOrder", sticky: "cache", members: [{ model: "sub2api-pool/deepseek-v4-pro", weight: 1 }, { model: "deepseek/deepseek-v4-pro", weight: 1 }], hidden: false, customized: true, orderCustomized: true },
+    { id: "auto:kimi-k2-turbo", name: "kimi-k2-turbo", mode: "inOrder", sticky: "cache", members: [{ model: "kimi/kimi-k2-turbo", weight: 1 }, { model: "newapi-pool/kimi-k2-turbo", weight: 1 }], hidden: false, customized: false, orderCustomized: false },
   ],
   agents: [
     { agent: "codex", name: "Codex", version: "26.1029", enabled: true, baseUrl: "http://127.0.0.1:63130/codex", defaultModel: "group/coding", models: ["group/coding", "deepseek-v4-pro", "kimi-k2-turbo"] },
-    { agent: "claude", name: "Claude Code", version: "2.9.13", enabled: true, baseUrl: "http://127.0.0.1:63130/claude", defaultModel: "deepseek-v4-pro", models: [] },
+    { agent: "claude", name: "Claude Code", version: "2.9.16", enabled: true, baseUrl: "http://127.0.0.1:63130/claude", defaultModel: "deepseek-v4-pro", models: [] },
     { agent: "grok", name: "Grok", enabled: false, baseUrl: "http://127.0.0.1:63130/grok", defaultModel: "", models: [] },
   ],
   health: { keys: [{ relayId: "zhipu", keyId: "k1", state: "cooling", remainingMs: 42000 }], providers: [] },
@@ -600,8 +600,15 @@ const demoAds = [
 
 // MCP 演示数据：Claude Code 与 Grok 各自已有的服务器（Codex 一列来自设置里的公共配置）。
 // Skills 页演示数据：内置、已安装（启用到不同 Agent）、仓库里未安装的各几条。
-const demoSkill = (id: string, repoKey: string, description: string, extra: Record<string, unknown> = {}) =>
-  ({ id, name: id, description, repoKey, installed: false, enabled: false, bundled: false, updateAvailable: false, agents: [], managed: true, ...extra });
+const demoSkill = (id: string, repoKey: string, description: string, extra: Record<string, unknown> = {}) => {
+  const agents: string[] = Array.isArray(extra.agents) ? extra.agents : [];
+  const locations = extra.installed && !extra.bundled ? agents.map(rootKind => {
+    const originalPath = `~/.${rootKind}/skills/${id}`;
+    return { rootKind, originalPath, manifestPath: `${originalPath}/SKILL.md`, selectable: true, managed: false, enabled: extra.enabled === true };
+  }) : [];
+  return { id, name: id, description, repoKey, installed: false, enabled: false, bundled: false, updateAvailable: false,
+    managed: true, ...extra, agents, locations };
+};
 const demoSkills = {
   status: "ok", message: "",
   skills: [
@@ -617,6 +624,19 @@ const demoSkills = {
   skillsDir: "~/.codex-plus/skills", codexSkillsDir: "~/.codex/skills",
   agentSkillsDirs: { codex: "~/.codex/skills", claude: "~/.claude/skills", grok: "~/.grok/skills" },
 };
+
+// 预览与桌面命令共用列表形状，版本、文件及详情中的安装位置必须对应。
+const demoModifiedAt = Date.now();
+function demoSkillVersions(id: unknown) {
+  const skill = demoSkills.skills.find(item => item.id === id);
+  if (!skill) return [];
+  return skill.locations.map(({ rootKind, originalPath }, index) => ({
+    root: rootKind, path: originalPath, modifiedAtMs: demoModifiedAt - (index + 1) * 86_400_000,
+    revision: `demo-${skill.id}-${rootKind}`, comparisonError: null, linked: false, managed: false,
+    version: index === 0 ? "1.2.0" : "1.1.0", managementMode: "independent", contentId: `demo-${skill.id}-${index}`,
+    baseline: index === 0, canSeparate: false, defaultUnified: false, repoKey: skill.repoKey, repoPath: `skills/${skill.id}`,
+  }));
+}
 
 // 插件市场演示数据：几条长短不一的说明，看卡片排版。
 const demoMarketPlugin = (id: string, description: string, extra: Record<string, unknown> = {}) =>
@@ -784,11 +804,47 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
       return { ...gateway, health: { keys: [...gateway.health.keys], providers: [...gateway.health.providers] } } as T;
     }
     case "reorder_gateway_providers": {
-      // 拖动排序：演示数据跟着换顺序。
+      // 拖动排序：演示数据跟着换顺序；未自定义顺序的自动组同步按池顺序重排。
       const ids = (args.ids as string[] | undefined) ?? [];
       const rank = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
       gateway.pool.sort((a, b) => rank(a.id) - rank(b.id));
-      return { ...gateway, pool: [...gateway.pool] } as T;
+      const poolIndex = (memberModel: string) => {
+        const providerId = memberModel.split("/")[0] ?? "";
+        const idx = gateway.pool.findIndex((p) => p.id === providerId);
+        return idx < 0 ? gateway.pool.length : idx;
+      };
+      for (const group of gateway.autoGroups) {
+        if (!group.orderCustomized) {
+          group.members.sort((a, b) => poolIndex(a.model) - poolIndex(b.model));
+        }
+      }
+      return { ...gateway, pool: [...gateway.pool], autoGroups: gateway.autoGroups.map((g) => ({ ...g, members: [...g.members] })) } as T;
+    }
+    case "reorder_gateway_auto_group_members": {
+      const model = String(args.model ?? "").toLowerCase();
+      const models = (args.models as string[] | undefined) ?? [];
+      const group = gateway.autoGroups.find((item) => item.name.toLowerCase() === model);
+      if (group) {
+        const rank = (name: string) => (models.includes(name) ? models.indexOf(name) : models.length);
+        group.members.sort((a, b) => rank(a.model) - rank(b.model));
+        group.customized = true;
+        group.orderCustomized = true;
+      }
+      return { ...gateway, autoGroups: gateway.autoGroups.map((g) => ({ ...g, members: [...g.members] })) } as T;
+    }
+    case "sync_gateway_auto_groups_to_provider_order": {
+      const poolIndex = (memberModel: string) => {
+        const providerId = memberModel.split("/")[0] ?? "";
+        const idx = gateway.pool.findIndex((p) => p.id === providerId);
+        return idx < 0 ? gateway.pool.length : idx;
+      };
+      for (const group of gateway.autoGroups) {
+        group.members.sort((a, b) => poolIndex(a.model) - poolIndex(b.model));
+        group.orderCustomized = false;
+        const hasOtherCustom = group.mode !== "inOrder" || group.sticky !== "cache" || group.hidden || group.members.some((m) => m.weight > 1);
+        group.customized = hasOtherCustom;
+      }
+      return { ...gateway, message: "自动组顺序已按共享供应商同步。", autoGroups: gateway.autoGroups.map((g) => ({ ...g, members: [...g.members] })) } as T;
     }
     case "load_gateway_quota_history": return quotaHistory(String(args.id ?? "")) as T;
     case "load_gateway_quota_value": return {
@@ -829,9 +885,20 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
     case "agent_pet_whale_image": return "" as T;
     case "agent_pet_image": return agentPetPreviewImage(String(args.image ?? ""), String(args.customImageUrl ?? "")) as T;
     case "lookup_model_prices": return ok({ source: "models.dev", fetchedAtMs: Date.now(), prices: ((args.models as string[]) ?? []).map((model) => ({ model, price: { providerId: "anthropic", providerName: "Anthropic", modelId: model, currency: "USD", input: 3, cachedInput: 0.3, output: 15, context: 200000 } })) }) as T;
-    case "list_installed_skills":
-    case "refresh_skill_catalog": return demoSkills as T;
+    case "list_skill_versions": return demoSkillVersions(args.id) as T;
+    case "list_skill_file_times": {
+      const copy = demoSkillVersions(args.id).find(item => item.root === args.rootKind);
+      return (copy && !args.backupId ? [{ path: "SKILL.md", modifiedAtMs: copy.modifiedAtMs, isLink: false }] : []) as T;
+    }
+    case "list_installed_skills": return demoSkills as T;
+    case "refresh_skill_catalog": return { ...demoSkills, catalog: demoSkills.skills.filter(skill => !skill.installed) } as T;
     case "refresh_plugin_market": return demoPluginMarket as T;
+    case "list_management_agents": return [
+      { id: "codex", name: "Codex", installed: true, skills: "~/.codex/skills", mcp: "~/.codex/config.toml" },
+      { id: "claude", name: "Claude Code", installed: true, skills: "~/.claude/skills", mcp: "~/.claude.json" },
+      { id: "grok", name: "Grok", installed: true, skills: "~/.grok/skills", mcp: "~/.grok/config.toml" },
+    ] as T;
+    case "list_skill_installers": return [] as T;
     case "load_agent_mcp":
     case "save_agent_mcp": return ok({ config: demoAgentMcp[String(args.agent)] }) as T;
     case "load_gateway_usage": return gatewayUsage as T;
@@ -845,16 +912,16 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
     ] : [] }) as T;
     case "load_request_logs": return ok({ entries: demoRequestLogs() }) as T;
     // 「版本与更新」演示：有新版本，后台下载 1 秒后完成（只下载不安装）。
-    case "check_update": if (!new URLSearchParams(window.location.search).has("showUpdate")) return ok({ currentVersion: "2.9.13", latestVersion: "2.9.13", releaseSummary: "", assetName: null, assetUrl: null, updateAvailable: false, progress: 0 }) as T;
-      return ok({ currentVersion: "2.9.13", latestVersion: "2.9.13", releaseSummary: "### 新增\n- 界面整体重做", assetName: "Codex++-2.3.0.dmg", assetUrl: "https://example.test/Codex++-2.3.0.dmg", updateAvailable: true, downloaded: false, progress: 0 }) as T;
-    case "download_update": await new Promise((resolve) => setTimeout(resolve, 1000)); return ok({ downloaded: true, latestVersion: "2.9.13" }) as T;
+    case "check_update": if (!new URLSearchParams(window.location.search).has("showUpdate")) return ok({ currentVersion: "2.9.16", latestVersion: "2.9.16", releaseSummary: "", assetName: null, assetUrl: null, updateAvailable: false, progress: 0 }) as T;
+      return ok({ currentVersion: "2.9.16", latestVersion: "2.9.16", releaseSummary: "### 新增\n- 界面整体重做", assetName: "Codex++-2.3.0.dmg", assetUrl: "https://example.test/Codex++-2.3.0.dmg", updateAvailable: true, downloaded: false, progress: 0 }) as T;
+    case "download_update": await new Promise((resolve) => setTimeout(resolve, 1000)); return ok({ downloaded: true, latestVersion: "2.9.16" }) as T;
     // 「日志与诊断」演示：几条诊断日志（含出错和重试）和一份诊断报告。
     case "read_latest_logs": {
       const now = Date.now();
       const line = (offset: number, event: string, detail: unknown) => JSON.stringify({ timestamp_ms: now - offset, pid: 17040, event, detail });
       const text = [
         'ount":0,"models":[]}',
-        line(3_600_000, "manager.start", { version: "2.9.13", platform: "macos" }),
+        line(3_600_000, "manager.start", { version: "2.9.16", platform: "macos" }),
         line(1_800_000, "gateway.helper_started", { port: 63130, agents: 2 }),
         line(900_000, "manager.save_settings", { activeRelayId: "codex-plus-gateway", relayProfiles: [{ id: "default", modelCount: 2 }, { id: "sub2api-demo", modelCount: 3 }] }),
         line(600_000, "gateway.retry", { provider: "zhipu", status: 429, attempt: 2 }),
@@ -863,7 +930,7 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
       ].join("\n");
       return ok({ path: "~/Library/Application Support/Codex++/codex-plus.log", text, lines: 7, truncated: true, fileSize: 2_400_000 }) as T;
     }
-    case "copy_diagnostics": return ok({ report: JSON.stringify({ generatedAtMs: Date.now(), version: "2.9.13", overview: { codex_app: { status: "found", path: "/Applications/ChatGPT.app" }, codex_version: "26.1027.61615", silent_shortcut: { status: "missing", path: "/Applications/Codex++.app" }, management_shortcut: { status: "missing", path: "/Applications/Codex++.app" }, latest_launch: { status: "stopped", phase: "user_stopped" } } }, null, 2) }) as T;
+    case "copy_diagnostics": return ok({ report: JSON.stringify({ generatedAtMs: Date.now(), version: "2.9.16", overview: { codex_app: { status: "found", path: "/Applications/ChatGPT.app" }, codex_version: "26.1027.61615", silent_shortcut: { status: "missing", path: "/Applications/Codex++.app" }, management_shortcut: { status: "missing", path: "/Applications/Codex++.app" }, latest_launch: { status: "stopped", phase: "user_stopped" } } }, null, 2) }) as T;
     case "load_request_flow": return ok({ entries: demoRequestFlow(Number(args.limit) || 30) }) as T;
     case "startup_options": return ok({ showUpdate: false }) as T;
     case "native_browser_status": return {
@@ -925,7 +992,7 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
     case "load_pending_dream_skin_community": return ok({ versionId: "" }) as T;
     case "load_watcher_state": return ok({ enabled: false, running: false, status: "disabled", message: "演示模式" }) as T;
     case "load_auto_takeover_state": return ok({ running: false, enabled: false, message: "演示模式" }) as T;
-    case "update_check": return ok({ currentVersion: "2.9.13", latestVersion: "2.9.13", updateAvailable: false }) as T;
+    case "update_check": return ok({ currentVersion: "2.9.16", latestVersion: "2.9.16", updateAvailable: false }) as T;
     case "refresh_script_market": return ok({ market: { status: "ok", message: "演示模式", updatedAt: "2026-10-26T12:51:00Z", scripts: [
       { id: "relay-balance", name: "Codex Relay Balance", description: "通用中转站余额与模型用量监控，支持自动读取或手动填写接口、日期范围、Token 明细和实际扣费倍率。", version: "0.3.7", author: "Codex++ Community", tags: ["codex", "relay", "balance", "usage", "quota"], homepage: "https://github.com/demo/relay-balance", script_url: "", installed: false, installedVersion: "", updateAvailable: false },
       { id: "model-matrix", name: "Codex Model Matrix", description: "紧凑且适配主题的 Codex 模型选择器，配备可拖动吸附的推理强度滑块。", version: "1.0.0", author: "lx", tags: ["codex", "models", "reasoning"], homepage: "https://github.com/demo/model-matrix", script_url: "", installed: true, installedVersion: "1.0.0", updateAvailable: false },
@@ -961,7 +1028,7 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
     // Computer Use 演示数据：找到了 ChatGPT.app，Claude Code 与 DeepSeek Harness 已接入（Claude Desktop 用增强版自带的那份）。
     case "computer_use_status": return ok({ runtimeFound: true, appPath: "/Applications/ChatGPT.app", packageVersion: "1.2026.300", targets: demoComputerUseTargets() }) as T;
     case "computer_use_browser_extension_status": return { installed: true, storeUrl: "" } as T;
-    case "computer_use_approval_get": return ok({ mode: "auto", cuMode: "js", pip: true, approvals: [], lastClient: { name: "claude-code", version: "2.9.13", at: Date.now() - 120_000 } }) as T;
+    case "computer_use_approval_get": return ok({ mode: "auto", cuMode: "js", pip: true, approvals: [], lastClient: { name: "claude-code", version: "2.9.16", at: Date.now() - 120_000 } }) as T;
     // Claude 增强演示数据：增强版已制作，开了界面汉化与 Computer Use。
     case "claude_localization_status": return ok(demoClaudeEnhance) as T;
     case "claude_local_status":
@@ -1041,11 +1108,13 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
     } as T;
     // 社区拓展演示数据：一个带钩子与后台的、一个只有页面脚本且已安装的、一个需要新版 Codex++ 的。
     case "extension_publish_request": {
-      const report = { id: args.payload?.id, name: L("字数统计", "Word count"), version: "1.0.0", description: L("统计输入框字数", "Count characters"), errors: [], warnings: [], secrets: [], files: 4, bytes: 5120, hasReadme: false, hasLicense: false, hasPreview: true, hasScreenshots: false, publishedRepo: null, suggestedRepoName: `codexpp-${args.payload?.id}`, gh: { ready: true, account: "demo-user" } };
-      if (args.action === "publish") return { ok: true, repo: `demo-user/${args.payload?.repoName}`, url: "https://github.com/", version: args.payload?.version, steps: ["发布前检查", "确认 GitHub 账号", "确认 git 身份", "创建仓库", "初始化工作副本", "整理文件", "提交", "打标签", "推送", "创建 release", "添加 topic"].map((step) => ({ step, ok: true, output: "" })) } as T;
+      const payload = args.payload as { id?: string; repoName?: string; version?: string } | undefined;
+      const report = { id: payload?.id, name: L("字数统计", "Word count"), version: "1.0.0", description: L("统计输入框字数", "Count characters"), errors: [], warnings: [], secrets: [], files: 4, bytes: 5120, hasReadme: false, hasLicense: false, hasPreview: true, hasScreenshots: false, publishedRepo: null, suggestedRepoName: `codexpp-${payload?.id}`, gh: { ready: true, account: "demo-user" } };
+      if (args.action === "publish") return { ok: true, repo: `demo-user/${payload?.repoName}`, url: "https://github.com/", version: payload?.version, steps: ["发布前检查", "确认 GitHub 账号", "确认 git 身份", "创建仓库", "初始化工作副本", "整理文件", "提交", "打标签", "推送", "创建 release", "添加 topic"].map((step) => ({ step, ok: true, output: "" })) } as T;
       return report as T;
     }
     case "extension_community_request": {
+      const payload = args.payload as { repo?: string } | undefined;
       const perms = (extra: Record<string, unknown> = {}) => ({ backend: null, hooks: [], gatewayRequest: 0, gatewayResponse: 0, tools: [], routes: [], renderer: ["main.js"], ...extra });
       const entry = (repo: string, extra: Record<string, unknown>) => ({
         repo, url: `https://github.com/${repo}`, owner: repo.split("/")[0], ownerAvatar: "", description: "", stars: 0, license: "MIT",
@@ -1054,7 +1123,7 @@ export async function invoke<T = unknown>(command: string, args: Record<string, 
       });
       if (args.action === "prepare" || args.action === "preparePackage") return {
         channel: args.action === "preparePackage" ? "curated" : "community",
-        token: "demo", repo: args.payload?.repo ?? "alice/codexpp-word-guard", id: "word-guard", name: L("命令守卫", "Command guard"), version: "1.2.0", tag: "v1.2.0",
+        token: "demo", repo: payload?.repo ?? "alice/codexpp-word-guard", id: "word-guard", name: L("命令守卫", "Command guard"), version: "1.2.0", tag: "v1.2.0",
         sha: "4f2a9c1e0b7d3a5f6e8c9d0a1b2c3d4e5f6a7b8c", fromDefaultBranch: false, fromAsset: true,
         permissions: perms({ backend: "backend/main.mjs", hooks: [{ event: "PreToolUse", matcher: "^Bash$" }], gatewayRequest: 1, tools: ["guard_status"], routes: ["/settings/get"] }),
         conflict: null,

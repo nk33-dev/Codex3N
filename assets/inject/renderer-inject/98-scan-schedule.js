@@ -16,6 +16,7 @@
   function scanRelevantSelector() {
     return [
       selectors.sidebarThread,
+      ...(typeof codexPlusIsWindowsPlatform !== "undefined" && codexPlusIsWindowsPlatform ? ['[role="dialog"] input[aria-label]', '[role="dialog"][data-codex-plus-project-form]'] : []),
       '[data-app-action-sidebar-section-heading="Chats"]',
       '[data-app-action-sidebar-section-heading="Projects"]',
       '[data-codex-archive-page-row="true"]',
@@ -39,6 +40,8 @@
       'aside.app-shell-left-panel nav',
       'nav[aria-label="聊天历史记录"]',
       'nav[aria-label="Chat history"]',
+      '.sidebar-navigation[style*="--sidebar-customization-row-count"]',
+      '[role="menuitem"][data-sidebar-destination]',
       'nav[data-app-navigation-rail]',
       // 审批卡片出现时补上拓展的 approval 插槽。
       "[data-codex-approval-surface]",
@@ -110,17 +113,39 @@
     });
   }
 
+  let lastSidebarScrollAt = -Infinity;
+  let sidebarScanDeadline = 0;
+  // 独立于只读轮询开关，供同一构建在不同 GPU 上采集侧栏对照。
+  const optimizeSidebarScroll = window.__CODEX_PLUS_SIDEBAR_SCROLL_OPTIMIZATION__ !== false;
+  function sidebarRowContentOnly(mutations) {
+    return optimizeSidebarScroll && mutations?.length > 0 && mutations.every(({ type, target }) =>
+      type === "childList" && target?.closest?.(selectors.sidebarThread));
+  }
+  function onSidebarScroll(event) {
+    if (!document.hidden && event.target?.closest?.(selectors.sidebarScrollRoot)) lastSidebarScrollAt = Date.now();
+  }
+
   function runScheduledScan() {
-    // 必须先复位：否则 scheduleScan 一直认为有任务在排队，之后的 DOM 变更全被丢掉，
-    // 只能等导航或窗口隐藏才恢复（启动时入口停在 rail 顶部就是这个原因）。
-    window.__codexSessionDeleteScanPending = false;
     clearTimeout(window.__codexSessionDeleteScanTimer);
     window.__codexSessionDeleteScanTimer = null;
-    if (document.hidden || codexPlusScanComposing) return;
+    if (document.hidden || codexPlusScanComposing) {
+      window.__codexSessionDeleteScanPending = false;
+      return;
+    }
+    // 只合并滚动期间现有会话行内的悬停 / 标题变化。持续滚动也有上限，保留拓展的完整扫描。
+    if (sidebarScanDeadline) {
+      const remaining = Math.min(sidebarScanDeadline, lastSidebarScrollAt + 120) - Date.now();
+      if (remaining > 0) {
+        window.__codexSessionDeleteScanTimer = setTimeout(runScheduledScan, remaining);
+        return;
+      }
+      sidebarScanDeadline = 0;
+    }
+    window.__codexSessionDeleteScanPending = false;
     const work = codexPlusPendingScanWork;
     codexPlusPendingScanWork = {};
     scan(work);
-    if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiIsEnglish()) {
+    if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiWantsTranslation()) {
       codexPlusRefreshInjectedLocale();
     }
   }
@@ -176,9 +201,19 @@
     const previous = window.__codexSessionDeleteLastMutations;
     const combined = mutations && previous !== null ? [...(previous || []), ...mutations] : null;
     window.__codexSessionDeleteLastMutations = combined?.length <= 80 ? combined : null;
-    if (window.__codexSessionDeleteScanPending) return;
+    if (window.__codexSessionDeleteScanPending) {
+      // 新行、身份变化、审批、弹窗及宿主按钮补挂仍按原有时序运行。
+      if (sidebarScanDeadline && (sessionActionsNeedScan || slotsNeedScan || !sidebarRowContentOnly(mutations))) {
+        sidebarScanDeadline = 0;
+      }
+      return;
+    }
     window.__codexSessionDeleteScanPending = true;
     if (document.hidden) return;
+    const now = Date.now();
+    if (!sessionActionsNeedScan && !slotsNeedScan && now - lastSidebarScrollAt < 120 && sidebarRowContentOnly(mutations)) {
+      sidebarScanDeadline = now + 800;
+    }
     window.__codexSessionDeleteScanTimer = setTimeout(runScheduledScan, 200);
   }
 
@@ -194,6 +229,7 @@
     if (event.type === "keydown" && (event.isComposing || !["Enter", " "].includes(event.key))) return;
     if (["click", "keydown"].includes(event.type) && !event.target?.closest?.(selectors.sidebarThread)) return;
     cancelDeferredScan();
+    sidebarScanDeadline = 0;
     clearTimeout(window.__codexSessionDeleteScanTimer);
     window.__codexSessionDeleteScanTimer = null;
     window.__codexSessionDeleteScanPending = false;
@@ -202,6 +238,8 @@
   }
 
   function onCodexPlusScanVisibility() {
+    sidebarScanDeadline = 0;
+    lastSidebarScrollAt = -Infinity;
     if (document.hidden) {
       cancelDeferredScan();
       clearTimeout(window.__codexSessionDeleteScanTimer);
@@ -231,6 +269,8 @@
   window.__codexPlusScanCleanup = () => {
     codexPlusScanDisposed = true;
     cancelDeferredScan();
+    sidebarScanDeadline = 0;
+    lastSidebarScrollAt = -Infinity;
     clearTimeout(window.__codexSessionDeleteScanTimer);
     window.__codexSessionDeleteScanTimer = null;
     window.__codexSessionDeleteScanPending = false;
@@ -238,6 +278,7 @@
     window.__codexSessionDeleteObserver?.disconnect();
     clearInterval(window.__codexPlusSidebarNavRetryTimer);
     document.removeEventListener("visibilitychange", onCodexPlusScanVisibility);
+    document.removeEventListener("scroll", onSidebarScroll, true);
     document.removeEventListener("click", onCodexPlusScanNavigation, true);
     document.removeEventListener("keydown", onCodexPlusScanNavigation, true);
     document.removeEventListener("compositionstart", onCodexPlusScanComposition, true);
@@ -250,6 +291,7 @@
     window.navigation?.removeEventListener?.("currententrychange", onCodexPlusScanNavigation);
   };
   document.addEventListener("visibilitychange", onCodexPlusScanVisibility);
+  if (optimizeSidebarScroll) document.addEventListener("scroll", onSidebarScroll, { capture: true, passive: true });
   document.addEventListener("click", onCodexPlusScanNavigation, true);
   document.addEventListener("keydown", onCodexPlusScanNavigation, true);
   document.addEventListener("compositionstart", onCodexPlusScanComposition, true);
@@ -288,7 +330,7 @@
       }
       try {
         installCodexPlusNavigationEntries();
-        if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiIsEnglish()) {
+      if (typeof codexPlusRefreshInjectedLocale === "function" && codexPlusUiWantsTranslation()) {
           codexPlusRefreshInjectedLocale();
         }
       } catch {}

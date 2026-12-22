@@ -46,15 +46,15 @@ Computer Use 的 `cu-pip` 窗口共用同一 CSP，只新增窗口拖动权限�
 
 ## ZIP 依赖
 
-运行时 ZIP 与语音构建依赖统一使用 `zip 9.0.5`，覆盖 Unix 权限及链接解压公告
+运行时 ZIP、语音构建与 Claude Desktop 本地模式依赖均要求 `zip 9.0.5`（当前锁文件为 `9.10.1`），覆盖 Unix 权限及链接解压公告
 RUSTSEC-2026-0367/0368/0369。`sherpa-onnx-sys 1.13.8` 尚固定依赖 zip 2，
 通过根清单 patch 使用 `vendor/sherpa-onnx-sys`；仅更新 ZIP 构建依赖，FFI 和原生库
 版本保持一致。来源、许可证及移除条件见该目录的 `PATCH.md`。Skills、插件和主题包
 继续沿用各自的路径、链接与体积校验。
 
-Claude Desktop 本地模式的上游核心也固定了 zip 2；根清单使用 [ClaudeMom 源码补丁](../../vendor/claude-local/PATCH.md) 将其更新至同一版本。锁文件中的 cookie 0.18.3 和 url 2.5.9 分别覆盖 RUSTSEC-2026-0594、RUSTSEC-2026-0592。
+Claude Desktop 本地模式的上游核心也固定了 zip 2；根清单使用 [ClaudeMom 源码补丁](../../vendor/claude-local/PATCH.md) 将其更新至同一版本。锁文件中的 h2 0.4.21、cookie 0.18.4 和 url 2.5.9 分别覆盖 RUSTSEC-2026-0258、RUSTSEC-2026-0594、RUSTSEC-2026-0592。
 
-ZIP 9.0.5 同时覆盖本地头与中央目录名称不一致的 RUSTSEC-2026-0548。锁文件中的 `quinn-proto` 至少 0.11.19、`quinn-udp` 至少 0.5.16，覆盖流限额、Retry token 和截断数据报接收循环的公告；不通过忽略漏洞放行。
+锁文件中的 ZIP 9.10.1 同时覆盖本地头与中央目录名称不一致的 RUSTSEC-2026-0548。`quinn-proto 0.11.19`、`quinn-udp 0.5.16` 覆盖流限额、Retry token 和截断数据报接收循环的公告；不通过忽略漏洞放行。
 
 锁文件中的 `serde_json 1.0.157` 覆盖 RUSTSEC-2026-0649、RUSTSEC-2026-0650 和 RUSTSEC-2026-0659。
 
@@ -62,11 +62,11 @@ ZIP 9.0.5 同时覆盖本地头与中央目录名称不一致的 RUSTSEC-2026-05
 
 配置体检的 AI 解释默认关闭，仅显式运行时发送脱敏配置摘要。独立 `config-doctor.json` 沿用上游明文 Key 存储，未纳入个人主设置加密；管理器仅返回掩码。与 `gateway.json` 一样，复制或共享该文件须按凭据处理。原生账号选择、账号引用及使用模式不进入注入页公开白名单；Statsig 仅开放布尔开关。新增体检文档站点只允许精确 HTTPS 主机，不放宽任意外链或 WebView 网络来源。
 
-前端构建依赖使用 Vite 6.4.5，覆盖开发服务器跨源执行、文件边界和 Windows 编辑器命令处理公告；锁文件与 `npm audit --audit-level=high` 一起验证。
+前端构建依赖使用 Vite 6.4.6、PostCSS 8.5.35 与 `@babel/core` 7.29.21，覆盖开发服务器跨源执行、文件边界、Windows 编辑器命令处理及构建工具的文件读取与内存公告；锁文件与 `npm audit --audit-level=high` 一起验证。
 
 `picomatch` 的 GHSA-fc5q-39xc-vjpf 公告于 2026-11-18 撤回，公告注明不构成安全问题；2026-11-20 对当前锁文件重新运行 npm 审计为零漏洞。本项目没有为它添加忽略项、第三方补丁或降低审计等级；依赖仍用于构建工具，不进入已打包的桌面运行时。后续漏洞继续由原审计门禁阻断。
 
-TLS 根证书与校验依赖在锁文件中使用 `rustls-webpki 0.103.16`、`webpki-roots 1.0.11`，覆盖 RUSTSEC-2026-0381/0382。请求解压使用 `zstd 0.14.3`、`zstd-safe 8.2.0` 与 `zstd-sys 2.1.2`，覆盖流复用、内存和分配器公告；有界正文读取与压缩请求测试继续验证原行为。
+TLS 根证书与校验依赖在锁文件中使用 `rustls-webpki 0.103.17`、`webpki-roots 1.0.12`，覆盖 RUSTSEC-2026-0381/0382。请求解压使用 `zstd 0.14.5`、`zstd-safe 8.4.0` 与 `zstd-sys 2.2.0`，覆盖流复用、内存和分配器公告；有界正文读取与压缩请求测试继续验证原行为。
 
 SQLite 使用 `rusqlite 0.41.1` 与 `libsqlite3-sys 0.39.1` 的 bundled SQLite 3.54.1，修复 RUSTSEC-2026-0459：恶意数据库与不同页大小 WAL 组合可能暴露进程未初始化内存。保留缓存和在线备份功能，数据库回归使用临时文件；原生安装升级及旧版本读取新数据库的行为不能由依赖升级本身保证。
 

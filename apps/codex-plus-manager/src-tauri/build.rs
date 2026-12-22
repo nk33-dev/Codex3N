@@ -2,6 +2,8 @@ fn main() {
     let windows = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
+        // Windows MSVC 默认主线程栈仅 1 MiB，深层异步/协议代理链路容易栈溢出；提升到 8 MiB。
+        println!("cargo:rustc-link-arg=/STACK:8388608");
         let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("windows-app-manifest.xml");
         // 由链接器统一嵌入清单，让测试也能使用 Common Controls v6。

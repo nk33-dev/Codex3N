@@ -109,7 +109,7 @@ test("保存失败保留原值，较早操作的失败不覆盖新事件", async
 
 test("后台启动跳过主窗口，托盘开启先通知主界面确认", () => {
   const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
-  assert.match(lib, /if !lightweight::enabled\(\) \{\s*build_main_window/);
+  assert.match(lib, /if !lightweight::enabled\(\) \{(?:\s*\/\/[^\n]*)*\s*build_main_window/);
   assert.match(lib, /lightweight::request_from_tray\(app\)/);
   const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /listen\("codex-plus-lightweight-mode-requested"/);

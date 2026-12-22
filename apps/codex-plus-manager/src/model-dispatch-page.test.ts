@@ -91,9 +91,94 @@ test("模型组编辑器有「图像输入」下拉（#3150）：跟随默认 / 
   assert.match(page, /\{ value: "", label: t\("跟随默认"\), hint: t\("图片能力取各成员的交集"\) \}/);
   assert.match(page, /listed\.map\(\(member\) => option\(member\.model, t\("组内成员"\)\)\)/);
   assert.match(page, /if \(value === IMAGE_INPUT_PICK\) setPickingImage\(true\);/);
-  assert.match(page, /onSave\(\{ id: group\?\.id \?\? "", name: name\.trim\(\), mode, sticky, members, imageInputModel \}\)/);
+  assert.match(page, /onSave\(\{ id: group\?\.id \?\? "", name: name\.trim\(\), mode, sticky, members, imageInputModel, sharedWith: owner\?\.sharedFrom \? sharedWith : undefined \}\)/);
   assert.match(page, /"save_gateway_group", \{ group, agent \}, t\("保存组"\)/);
   assert.match(read("gateway-model.ts"), /imageInputModel\?: string;/);
   const en = read("i18n-en.ts");
   for (const key of ["图像输入", "跟随默认", "选择其他模型…", "请求里带图片时改发给 {0}"]) assert.ok(en.includes(`"${key}":`), key);
+});
+
+test("自动组切换到按权重后支持在成员行直接编辑并保存权重 (#3846)", () => {
+  const page = read("GatewayPage.tsx");
+  const css = read("GatewayPage.css");
+  assert.match(page, /onWeightChange=\{\(model, weight\) => saveAuto\(group, \{ memberWeights: \{ \[model\]: weight \} \}\)\}/);
+  assert.match(page, /className="gw-inline-field gw-route-member-weight gw-route-member-weight-editor"/);
+  assert.match(page, /const parsed = parseWeight\(raw\);/);
+  assert.doesNotMatch(css, /\.gw-route-member-row > \.gw-route-member-weight\s*\{\s*display:\s*none;/);
+});
+
+test("自动组支持按共享供应商顺序一键同步，统计全量自定义顺序并标出自定义顺序卡片 (#3899)", async () => {
+  const { autoGroupOrderSyncScope } = await import("./gateway-model.ts");
+  assert.deepEqual(autoGroupOrderSyncScope(null), { visible: 0, inactive: 0, total: 0 });
+  assert.deepEqual(
+    autoGroupOrderSyncScope({
+      gateway: {
+        version: 3,
+        bindings: {},
+        keyPolicy: { mode: "sticky" },
+        restoreOnExit: false,
+        autoGroups: {
+          "model-x": { memberOrder: ["a", "b"] },
+          "model-y": { memberOrder: [] },
+          "stale-model": { memberOrder: ["b", "a"] },
+        },
+      },
+      port: 63130,
+      helperRunning: true,
+      pool: [],
+      groups: [],
+      agents: [],
+      health: { keys: [], providers: [] },
+      codexProviders: [],
+      claudeProviders: [],
+      grokProfiles: [],
+      autoGroups: [
+        { id: "auto:model-x", name: "Model-X", mode: "inOrder", members: [], hidden: false, customized: true, orderCustomized: true },
+        { id: "auto:model-y", name: "model-y", mode: "rotate", members: [], hidden: false, customized: true, orderCustomized: false },
+      ],
+    }),
+    { visible: 1, inactive: 1, total: 2 },
+  );
+  // 兼容不含 gateway.autoGroups 的旧后端或 web-preview 载荷。
+  assert.deepEqual(
+    autoGroupOrderSyncScope({
+      gateway: { version: 3, bindings: {}, keyPolicy: { mode: "sticky" }, restoreOnExit: false },
+      port: 63130,
+      helperRunning: true,
+      pool: [],
+      groups: [],
+      agents: [],
+      health: { keys: [], providers: [] },
+      codexProviders: [],
+      claudeProviders: [],
+      grokProfiles: [],
+      autoGroups: [
+        { id: "auto:gpt-5.5", name: "gpt-5.5", mode: "inOrder", members: [], hidden: false, customized: true, orderCustomized: true },
+      ],
+    }),
+    { visible: 1, inactive: 0, total: 1 },
+  );
+
+  const page = read("GatewayPage.tsx");
+  assert.match(page, /autoGroupOrderSyncScope\(payload\)/);
+  assert.match(page, /"sync_gateway_auto_groups_to_provider_order"/);
+  assert.match(page, /t\("按供应商顺序同步"\)/);
+  assert.match(page, /t\("自定义顺序"\)/);
+  assert.match(page, /orderCustomized/);
+
+  const shim = read("../web-preview/tauri-web-shim.ts");
+  assert.match(shim, /"sync_gateway_auto_groups_to_provider_order"/);
+  assert.match(shim, /orderCustomized/);
+
+  const en = read("i18n-en.ts");
+  const tw = read("i18n-zh-tw.ts");
+  for (const key of [
+    "按供应商顺序同步",
+    "自定义顺序",
+    "已单独调整成员顺序，不会自动跟随共享供应商顺序",
+    "清空所有自动组的自定义成员顺序，恢复按共享供应商顺序排列",
+  ]) {
+    assert.ok(en.includes(`"${key}":`), `i18n-en.ts 缺少 ${key}`);
+    assert.ok(tw.includes(`"${key}":`), `i18n-zh-tw.ts 缺少 ${key}`);
+  }
 });

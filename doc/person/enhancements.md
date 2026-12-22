@@ -20,7 +20,7 @@
 
 增强页与注入面板使用中文标题、说明；产品名、协议与命令保持原文。注入面板入口为 `assets/inject/renderer-inject.js` 的 `openCodexPlusModal`，管理器英文模式沿用 i18n 字典。远程 Zed、Upstream 工作树适配、原生菜单汉化、快速启动及增强模式选择已随上游撤下，原生 SSH、工作树和会话分享保持可用。
 
-`codexAppForceChineseLocale` 默认关闭，启用后由 `00-prelude.js::installCodexPlusForceChineseLocale` 写入原生 `localeOverride` 并补充语言包探测；关闭时只还原本工具写入且用户未另改的值。`81-capacity-auto-retry.js` 处理容量错误，`codexAppCapacityAutoRetry` 默认关闭，间隔和次数保存在注入页设置中；`82-boot-shell-recovery.js` 对长时间未挂载的启动壳执行有界刷新。`codexAppActivityOverlayRight` 默认关闭，`98-avatar-overlay-layout.js` 负责活动浮层右侧布局，均经同一 manifest 拼装入口安装。
+`codexAppForceChineseLocale` 默认 `off`（不强制语言），可选 `system`、`zh-CN`、`zh-TW`；非 `off` 时由 `00-prelude.js::installCodexPlusForceChineseLocale` 写入原生 `localeOverride` 并补充语言包探测，`off` 时只还原本工具写入且用户未另改的值。`81-capacity-auto-retry.js` 处理容量错误，`codexAppCapacityAutoRetry` 默认关闭，间隔和次数保存在注入页设置中；`82-boot-shell-recovery.js` 对长时间未挂载的启动壳执行有界刷新。`codexAppActivityOverlayRight` 默认关闭，`98-avatar-overlay-layout.js` 负责活动浮层右侧布局，均经同一 manifest 拼装入口安装。
 
 强制中文优先经宿主设置服务读写，兼容旧 state API，并保留有界重试。皮肤运行时在文档根节点建立后安装；图片覆盖层同时提升原生弹窗 portal，恢复或关闭时移除自己的标记。Claude 增强页的 `claudeAppBashTimeout` 默认关闭，可分别设置 Bash 默认及最大秒数；保存后需重启增强副本，Cowork 注入失败时提示并保持原生时限。验证见 locale、皮肤、图片覆盖层及 `claude-bash-timeout*` 回归，真实宿主与跨平台运行另行验证。
 

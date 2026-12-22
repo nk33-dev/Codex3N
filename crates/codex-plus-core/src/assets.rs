@@ -152,12 +152,9 @@ const GLASS_VISION_RENDERER: &str =
     include_str!("../../../assets/inject/upstream/glass-vision/renderer-inject.js");
 const DREAM_SKIN_COMMUNITY_COMPAT_CSS: &str =
     include_str!("../../../assets/inject/dream-skin-community-compat.css");
-#[cfg(windows)]
-const DREAM_SKIN_DEFAULT_IMAGE: &[u8] =
-    include_bytes!("../../../assets/inject/upstream/dream-skin/windows/dream-reference.jpg");
-#[cfg(not(windows))]
-const DREAM_SKIN_DEFAULT_IMAGE: &[u8] =
-    include_bytes!("../../../assets/inject/upstream/dream-skin/macos/portal-hero.png");
+// 没有安装示例或自定义媒体时只给渲染器一个透明像素，不预装人物壁纸。
+const EMPTY_WALLPAPER: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 const PET_REAL_MOUSE_SCRIPT: &str = include_str!("../../../assets/inject/pet-real-mouse-inject.js");
 const API_QUOTA_GATE_SCRIPT: &str = include_str!("../../../assets/inject/api-quota-gate.js");
 const NATIVE_FAST_UNLOCK_SCRIPT: &str = concat!(
@@ -200,11 +197,32 @@ pub fn renderer_script() -> &'static str {
     RENDERER_SCRIPT
 }
 
-pub fn dream_skin_default_image() -> (&'static str, &'static [u8]) {
-    #[cfg(windows)]
-    return ("image/jpeg", DREAM_SKIN_DEFAULT_IMAGE);
-    #[cfg(not(windows))]
-    return ("image/png", DREAM_SKIN_DEFAULT_IMAGE);
+/// 只在用户安装后拼入同一作用域。默认产物没有皮肤运行时，不拉取或执行远程脚本。
+fn renderer_for_settings(settings: &BackendSettings) -> &'static str {
+    if !settings.dream_skin_installed() {
+        return renderer_script();
+    }
+    const SLOT: &str = "  // Dream skin runtime: optional module (#3825).";
+    const MODULE: &str = include_str!("../../../assets/inject/dream-skin-runtime.js");
+    static WITH_SKIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WITH_SKIN.get_or_init(|| renderer_script().replacen(SLOT, MODULE, 1))
+}
+
+fn blank_wallpaper() -> (&'static str, Vec<u8>) {
+    (
+        "image/png",
+        base64::engine::general_purpose::STANDARD
+            .decode(EMPTY_WALLPAPER)
+            .unwrap(),
+    )
+}
+
+pub(crate) fn dream_skin_default_image_at(state_dir: &Path) -> (&'static str, Vec<u8>) {
+    crate::dream_skin_market::sample::installed(state_dir).unwrap_or_else(blank_wallpaper)
+}
+
+pub fn dream_skin_default_image() -> (&'static str, Vec<u8>) {
+    dream_skin_default_image_at(&crate::paths::default_app_state_dir())
 }
 
 pub fn dream_skin_art_data_uri(settings: &BackendSettings) -> String {
@@ -222,7 +240,7 @@ pub fn dream_skin_art_data_uri(settings: &BackendSettings) -> String {
         return data_uri;
     }
     let (content_type, image) = dream_skin_default_image();
-    image_data_uri(content_type, image)
+    image_data_uri(content_type, &image)
 }
 
 fn dream_skin_file_data_uri(path: &Path) -> Option<String> {
@@ -319,8 +337,8 @@ fn dream_skin_target_runtime_script(settings: &BackendSettings, include_art: boo
             &crate::paths::default_app_state_dir(),
         );
     let static_art = if video {
-        let (mime, bytes) = dream_skin_default_image();
-        serde_json::to_string(&image_data_uri(mime, bytes)).unwrap()
+        let (mime, bytes) = blank_wallpaper();
+        serde_json::to_string(&image_data_uri(mime, &bytes)).unwrap()
     } else {
         "window.__CODEX_PLUS_DREAM_SKIN_ART__".into()
     };
@@ -379,8 +397,14 @@ fn dream_skin_target_runtime_script(settings: &BackendSettings, include_art: boo
     } else {
         ""
     };
+    // 上游 snow-skin/renderer-inject.js 按字节锁定，但漏声明了 HOME_UTILITY_CLASS（#3894）。
+    let snow_compat = if engine == "snow" {
+        "const HOME_UTILITY_CLASS = \"dream-home-utility\";\n"
+    } else {
+        ""
+    };
     payload = format!(
-        "(() => {{\nwindow.__CODEX_PLUS_EXTERNAL_DREAM_SKIN_RUNTIME__ = true;\nwindow.__CODEX_PLUS_CLEAR_DREAM_SKIN__?.();\n{}window.__CODEX_PLUS_DREAM_SKIN_ART_SIGNATURE__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_THEME__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_RUNTIME_REVISION__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_TARGET_ENGINE__ = {};\n{}const result = {};\nconst state = window.__CODEX_DREAM_SKIN_STATE__ || window.__CODEX_GLASS_VISION_SKIN_STATE__;\nif (state) {{\n  state.version = `codex-plus:${{String(window.__CODEX_PLUS_DREAM_SKIN_PLATFORM__ || 'unknown')}}:${{window.__CODEX_PLUS_DREAM_SKIN_TARGET_ENGINE__}}:r${{window.__CODEX_PLUS_DREAM_SKIN_RUNTIME_REVISION__}}`;\n{video_install}\n}}\nwindow.__CODEX_PLUS_DREAM_SKIN_PAYLOAD_SIGNATURE__ = {};\nreturn result;\n}})()",
+        "(() => {{\nwindow.__CODEX_PLUS_EXTERNAL_DREAM_SKIN_RUNTIME__ = true;\nwindow.__CODEX_PLUS_CLEAR_DREAM_SKIN__?.();\n{}window.__CODEX_PLUS_DREAM_SKIN_ART_SIGNATURE__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_THEME__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_RUNTIME_REVISION__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_TARGET_ENGINE__ = {};\n{}{snow_compat}const result = {};\nconst state = window.__CODEX_DREAM_SKIN_STATE__ || window.__CODEX_GLASS_VISION_SKIN_STATE__;\nif (state) {{\n  state.version = `codex-plus:${{String(window.__CODEX_PLUS_DREAM_SKIN_PLATFORM__ || 'unknown')}}:${{window.__CODEX_PLUS_DREAM_SKIN_TARGET_ENGINE__}}:r${{window.__CODEX_PLUS_DREAM_SKIN_RUNTIME_REVISION__}}`;\n{video_install}\n}}\nwindow.__CODEX_PLUS_DREAM_SKIN_PAYLOAD_SIGNATURE__ = {};\nreturn result;\n}})()",
         art_assignment.unwrap_or_default(),
         serde_json::to_string(&dream_skin_art_content_signature(settings)).unwrap(),
         theme,
@@ -684,7 +708,17 @@ pub fn hide_official_usage_alert_config(settings: &BackendSettings) -> bool {
 }
 
 pub fn force_chinese_locale_config(settings: &BackendSettings) -> Value {
-    json!({ "enabled": settings.codex_app_force_chinese_locale, "locale": "zh-CN" })
+    // 「Codex 界面语言」下拉的四种模式（旧版布尔已迁移成字符串，见 settings.rs）。
+    // system = 跟随系统：打开强制但 locale 为 null（写入 localeOverride = null，走系统语言）。
+    // zh-CN / zh-TW = 强制对应语言包；off = 不修改。
+    match settings.codex_app_force_chinese_locale.as_str() {
+        "system" => json!({ "enabled": true, "locale": null }),
+        "zh-CN" | "zh-TW" => json!({
+            "enabled": true,
+            "locale": settings.codex_app_force_chinese_locale
+        }),
+        _ => json!({ "enabled": false, "locale": null }),
+    }
 }
 
 fn performance_diagnostics_enabled(value: Option<&str>) -> bool {
@@ -775,7 +809,12 @@ fn dream_skin_target_runtime_after_document_ready(settings: &BackendSettings) ->
     if runtime.is_empty() {
         return runtime;
     }
-    renderer_after_document_ready(&runtime)
+    // 皮肤属于可选外观层，运行时异常（如页面尚未挂载 <main> 或上游皮肤脚本异常）
+    // 不能冒泡中断桥接安装（check_install_evaluation 会回滚整条桥接，#3894）。
+    let guarded = format!(
+        "try {{\n{runtime}\n}} catch (error) {{ try {{ console.warn(\"[codex-plus] dream skin runtime failed\", error); }} catch {{}} }}"
+    );
+    renderer_after_document_ready(&guarded)
 }
 
 pub fn injection_script_with_settings(helper_port: u16, settings: &BackendSettings) -> String {
@@ -799,8 +838,14 @@ pub fn injection_script_with_settings(helper_port: u16, settings: &BackendSettin
     let instance_identity =
         format!("{instance_identity}window.__CODEX_PLUS_PERF_DIAGNOSTICS__ = {perf_enabled};\n");
     let dream_skin_art = dream_skin_art_data_uri(settings);
-    let dream_skin_art_signature = dream_skin_art_content_signature(settings);
-    let dream_skin_theme = dream_skin_theme_json(settings);
+    let (dream_skin_art_signature, dream_skin_theme) = if settings.codex_app_dream_skin_enabled {
+        (
+            dream_skin_art_content_signature(settings),
+            dream_skin_theme_json(settings),
+        )
+    } else {
+        (String::new(), "{}".to_string())
+    };
     let dream_skin_target_runtime = dream_skin_target_runtime_after_document_ready(settings);
     let paste_fix = paste_fix_enabled_config(settings);
     let force_chinese_locale = force_chinese_locale_config(settings);
@@ -809,7 +854,7 @@ pub fn injection_script_with_settings(helper_port: u16, settings: &BackendSettin
     // 注入脚本同时登记为新文档脚本，桥接连接又总是先发 Page.enable（见 bridge::install_bridge），
     // 所以页面每次刷新它都会在根节点建立之前执行一次：DOM 增强必须等文档就绪，不能访问空的根节点。
     // 实时注入时 body 已在，包这一层等于立即执行。以前只在开了原生 Fast / 输入预测时才包（那时才发 Page.enable）。
-    let renderer_runtime = renderer_after_document_ready(renderer_script());
+    let renderer_runtime = renderer_after_document_ready(renderer_for_settings(settings));
     let stepwise_runtime =
         if settings.codex_app_stepwise_enabled || settings.codex_app_answer_outline_enabled {
             stepwise_script()
@@ -883,7 +928,7 @@ pub fn dream_skin_art_content_signature(settings: &BackendSettings) -> String {
     {
         return dream_skin_content_signature(&bytes);
     }
-    dream_skin_content_signature(DREAM_SKIN_DEFAULT_IMAGE)
+    dream_skin_content_signature(&dream_skin_default_image().1)
 }
 
 pub fn dream_skin_runtime_content_signature(settings: &BackendSettings) -> String {
@@ -1034,8 +1079,10 @@ mod tests {
         settings.codex_app_dream_skin_enabled = true;
         let runtime = dream_skin_target_runtime_script(&settings, false);
         assert!(!runtime.is_empty());
+        let wrapped = dream_skin_target_runtime_after_document_ready(&settings);
+        assert!(wrapped.contains("DOMContentLoaded"));
         let script = injection_script_with_settings(57321, &settings);
-        assert!(script.contains(&renderer_after_document_ready(&runtime)));
+        assert!(script.contains(&wrapped));
         // 皮肤运行时只出现在包装里，不能另有一份在根节点建立前直接执行。
         assert_eq!(script.matches(runtime.as_str()).count(), 1);
 
@@ -1045,6 +1092,112 @@ mod tests {
             settings.codex_app_dream_skin_paused = paused;
             assert!(dream_skin_target_runtime_after_document_ready(&settings).is_empty());
         }
+    }
+
+    // 回归 #3894：codex-snow-skin 上游脚本漏声明 HOME_UTILITY_CLASS 且未判空 shellMain，
+    // 导致 2.9.14 的 check_install_evaluation 每次注入均因未捕获异常回滚整个桥接。
+    #[test]
+    fn snow_skin_runtime_installs_without_reference_error_and_does_not_break_injection() {
+        let mut settings = BackendSettings::default();
+        settings.codex_app_dream_skin_enabled = true;
+        settings.codex_app_dream_skin_theme_config.id = "codex-snow-skin".to_string();
+        settings.codex_app_dream_skin_theme_config.style_preset = "codex-snow".to_string();
+
+        let live = dream_skin_live_update_script(&settings, true);
+        let injected = dream_skin_target_runtime_after_document_ready(&settings);
+        let art_setup = format!(
+            "window.__CODEX_PLUS_DREAM_SKIN_ART__ = {};\nwindow.__CODEX_PLUS_DREAM_SKIN_PLATFORM__ = \"windows\";",
+            serde_json::to_string(&dream_skin_art_data_uri(&settings)).unwrap(),
+        );
+        let test = format!(
+            r#"
+          const vm = require('node:vm'), assert = require('node:assert/strict');
+          const makeEl = (tag) => {{
+            const classes = new Set(), attrs = new Map();
+            const el = {{
+              tagName: tag.toUpperCase(), id: '', dataset: {{}},
+              style: {{ setProperty() {{}}, removeProperty() {{}}, getPropertyValue: () => '' }},
+              classList: {{
+                add: (...c) => c.forEach((x) => classes.add(x)),
+                remove: (...c) => c.forEach((x) => classes.delete(x)),
+                toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),
+              }},
+              setAttribute: (k, v) => attrs.set(k, String(v)),
+              getAttribute: (k) => attrs.get(k) ?? null,
+              removeAttribute: (k) => attrs.delete(k),
+              appendChild: (c) => {{ c.parentElement = el; return c; }},
+              remove: () => {{ el.parentElement = null; }},
+              querySelector: () => null,
+              querySelectorAll: () => [],
+              getBoundingClientRect: () => ({{ left: 0, top: 0, width: 800, height: 600 }}),
+            }};
+            return el;
+          }};
+          const makeEnv = (hasMain) => {{
+            const root = makeEl('html'), head = makeEl('head'), body = makeEl('body');
+            let mainEl = hasMain ? makeEl('main') : null;
+            const byId = new Map();
+            const track = (parent) => {{
+              const orig = parent.appendChild;
+              parent.appendChild = (c) => {{ if (c.id) byId.set(c.id, c); return orig(c); }};
+            }};
+            track(head); track(body);
+            const doc = {{
+              documentElement: root, head, body,
+              createElement: (tag) => makeEl(tag),
+              getElementById: (id) => byId.get(id) || null,
+              querySelector: (sel) => sel.includes('main') ? mainEl : null,
+              querySelectorAll: () => [],
+              addEventListener: () => {{}},
+            }};
+            const win = {{}};
+            const ctx = {{
+              window: win, document: doc,
+              MutationObserver: class {{ observe() {{}} disconnect() {{}} }},
+              URL: {{ createObjectURL: () => 'blob:snow', revokeObjectURL: () => {{}} }},
+              Blob: class {{}}, Uint8Array,
+              atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+              setInterval: () => 1, clearInterval: () => {{}},
+              setTimeout: () => 1, clearTimeout: () => {{}},
+              console: {{ warn() {{}}, error() {{}} }},
+            }};
+            return {{ ctx, win, mountMain: () => {{ mainEl = makeEl('main'); }} }};
+          }};
+
+          // 1) 页面已就绪时，snow-skin 实时更新脚本不得抛 HOME_UTILITY_CLASS ReferenceError
+          const liveEnv = makeEnv(true);
+          vm.runInNewContext({art_setup}, liveEnv.ctx);
+          const liveRes = vm.runInNewContext({live}, liveEnv.ctx);
+          assert.equal(liveRes.installed, true);
+          assert.match(liveEnv.win.__CODEX_DREAM_SKIN_STATE__.version, /^codex-plus:windows:snow:/);
+
+          // 2) 页面刚启动尚无 <main> 时，注入脚本里的皮肤运行时不得把异常冒泡给 install_bridge
+          const earlyEnv = makeEnv(false);
+          vm.runInNewContext({art_setup}, earlyEnv.ctx);
+          vm.runInNewContext({injected}, earlyEnv.ctx);
+          // 后续 <main> 挂载后再触发 ensure 也能正常完成
+          earlyEnv.mountMain();
+          earlyEnv.win.__CODEX_DREAM_SKIN_STATE__.ensure();
+        "#,
+            art_setup = serde_json::to_string(&art_setup).unwrap(),
+            live = serde_json::to_string(&live).unwrap(),
+            injected = serde_json::to_string(&injected).unwrap(),
+        );
+        // 脚本含整套皮肤资源，超过 Windows 命令行长度上限，只能走标准输入。
+        let mut child = std::process::Command::new("node")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), test.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "snow-skin runtime failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -1350,7 +1503,7 @@ mod tests {
             "const codexPlusMenuFloatingClass = \"codex-plus-menu-floating\";",
             "function installStyle()",
             "function defaultCodexPlusSettings()",
-            "function installDreamSkin(settings)",
+            "// Dream skin runtime: optional module (#3825).",
             "function setCodexPlusSetting(key, value)",
             "function codexRemoteSessionActiveProfile()",
             "function loadBackendSettingsForStartup(attempt = 0)",

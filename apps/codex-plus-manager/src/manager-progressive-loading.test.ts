@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as skillGroups from "./skill-groups.ts";
 import * as sidebarAgents from "./sidebar-agents.ts";
 import * as skillBatch from "./skill-agent-batch.ts";
+import * as skillCatalog from "./skill-catalog.ts";
 
 type Element = { type: any; props: Record<string, any> };
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -53,11 +54,13 @@ function harness(file: string, component: string) {
   const modules: Record<string, any> = {
     react,
     "@tauri-apps/api/core": { invoke: (command: string, args: unknown) => new Promise((resolve, reject) => calls.push({ command, args, resolve, reject })) },
-    "./management-model": { matchesManagementQuery: () => true },
+    "./management-model": { matchesManagementQuery: () => true, skillRepoKey: (repo: { owner: string; name: string; branch: string; subdir: string }) => `${repo.owner}/${repo.name}@${repo.branch}${repo.subdir ? `:${repo.subdir}` : ""}` },
     "./agent-mcp-model": { MCP_AGENTS: ["codex", "claude", "grok"] },
     "./skill-groups": skillGroups,
     "./skill-agent-batch": skillBatch,
+    "./skill-catalog": skillCatalog,
     "./sidebar-agents": sidebarAgents,
+    "./AgentColumnSettings": { useAgentColumns: (_page: string, columns: any[]) => ({ columns: columns.map((agent) => agent.id), button: null }), AgentColumnScroll: "AgentColumnScroll" },
     "./SkillDrawers": {
       ok: (result: { status: string }) => result.status === "ok",
       sourceLabel: (item: { repoKey: string }) => item.repoKey,
@@ -69,12 +72,12 @@ function harness(file: string, component: string) {
     "./i18n": { t: (text: string) => text, tf: (text: string, args: unknown[]) => text.replace(/\{(\d+)\}/g, (_, i) => String(args[i])) },
   };
   const storage = new Map<string, string>();
-  const context = vm.createContext({ React, localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) }, exports: {}, require: (name: string) => modules[name] ?? new Proxy({}, { get: (_, key) => String(key) }) });
+  const context = vm.createContext({ React, requestAnimationFrame: (run: () => void) => { run(); return 1; }, cancelAnimationFrame: () => {}, setTimeout: (run: () => void) => { run(); return 1; }, clearTimeout: () => {}, localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) }, exports: {}, require: (name: string) => modules[name] ?? new Proxy({}, { get: (_, key) => String(key) }) });
   vm.runInContext(`${compiled}\nglobalThis.component = ${component};`, context);
   return {
     calls, notices,
     data: () => hooks.find(value => value?.value?.skills)?.value,
-    render() { cursor = 0; const root = context.component({ notify: (...args: unknown[]) => { notices.push(args); } }); while (effects.length) effects.shift()!(); return root as Element; },
+    render() { cursor = 0; const root = context.component({ notify: (...args: unknown[]) => { notices.push(args); }, managementAgents: [], onManagementAgentsChange: () => {} }); while (effects.length) effects.shift()!(); return root as Element; },
     unmount() { cleanups.forEach(cleanup => cleanup()); },
     changes: () => changes,
   };

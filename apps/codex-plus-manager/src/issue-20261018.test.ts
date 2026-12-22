@@ -60,15 +60,29 @@ test("language switches persist preferences and notify React without reload or s
   const exports: Record<string, any> = {};
   const context = vm.createContext({ exports, require: (name: string) => name === "./preferences.ts"
     ? { readPreference: (key: string) => saved.get(key), writePreference: async (key: string, value: string) => { saved.set(key, value); } }
-    : ({ EN_PLAIN: { "概览": "Overview" }, EN_BACKEND: {}, EN_BACKEND_PATTERNS: [], EN_TEMPLATE: {} }),
+    : /^\.\/i18n-zh-tw(?:\.ts)?$/.test(name)
+      ? ({ TW_PLAIN: { "概览": "概覽" }, TW_TEMPLATE: {} })
+      : ({ EN_PLAIN: { "概览": "Overview" }, EN_BACKEND: {}, EN_BACKEND_PATTERNS: [], EN_TEMPLATE: {} }),
     window: { localStorage: { getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v) }, location: { reload: () => { reloads++; } } } });
   vm.runInContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const unsubscribe = exports.subscribeLanguage(() => { calls++; });
   assert.equal(exports.t("概览"), "概览");
+  // 繁中词典尚未到达就选回简中，旧请求不能覆盖最后一次选择或写入设置。
+  const pending = exports.setLanguage("zh-TW");
+  await exports.setLanguage("zh");
+  await pending;
+  assert.equal(exports.getLanguage(), "zh");
+  assert.equal(calls, 0);
+  assert.equal(saved.size, 0);
+  // 英文词典按需加载：切换先等词典到了再通知界面。
   await exports.setLanguage("en"); assert.equal(exports.t("概览"), "Overview");
   await exports.setLanguage("en"); assert.equal(calls, 1);
   await exports.setLanguage("zh"); assert.equal(exports.t("概览"), "概览");
   unsubscribe(); await exports.setLanguage("en"); assert.equal(calls, 2);
+  await exports.setLanguage("zh-TW");
+  assert.equal(exports.t("概览"), "概覽");
+  assert.equal(exports.intlLocale(), "zh-TW");
+  assert.equal(saved.get("codex-plus-lang"), "zh-TW");
   assert.equal(reloads, 0);
   assert.deepEqual([...saved.keys()], ["codex-plus-lang"]);
   const app = readAppSource();

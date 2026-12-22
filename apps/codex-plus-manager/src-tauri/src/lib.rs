@@ -2,6 +2,7 @@ mod agent_collaboration_commands;
 mod agent_launch_commands;
 mod agent_mcp_commands;
 mod auto_takeover;
+mod chatgpt_history_commands;
 mod claude_auto_takeover;
 mod cloud_sync_commands;
 mod codex_wsl_sync_commands;
@@ -36,7 +37,11 @@ mod runtime_health;
 mod session_retention;
 mod shutdown_watchdog;
 mod skill_backup_usage;
+mod skill_installer;
+mod skydive;
+mod skydive_commands;
 mod tray_panel;
+mod vscode_claude;
 pub mod weixin_connect_bridge;
 #[cfg(any(windows, test))]
 mod windows_crash_summary;
@@ -54,11 +59,13 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const MAIN_WINDOW_URL: &str = "/index.html";
 
 static APP_EXITING: AtomicBool = AtomicBool::new(false);
+static PENDING_CODEX_WINDOWS: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_COMPLETE: AtomicBool = AtomicBool::new(false);
 /// 整个退出流程的等待上限，包含清理完成后的最终框架退出。
 const SHUTDOWN_WATCHDOG: u64 = 10;
 const TRAY_MENU_SHOW: &str = "tray_show_main";
+const TRAY_MENU_WINDOWS: &str = "tray_codex_windows";
 const TRAY_MENU_LIGHTWEIGHT: &str = "tray_lightweight_mode";
 const TRAY_MENU_QUIT: &str = "tray_quit_app";
 const MANAGER_NAVIGATION_EVENT: &str = "manager-navigation-requested";
@@ -385,7 +392,19 @@ pub fn run() {
             };
             lightweight::install_ready_listener(app.handle());
             if !lightweight::enabled() {
-                build_main_window(app.handle(), url, !start_minimized)?;
+                // 先按隐藏创建主窗口，等前端加载完成（监听已注册）再显示：
+                // 直接可见地创建会先闪一帧未渲染的空白窗口（#3794）。等不到就绪时超时兜底显示。
+                build_main_window(app.handle(), url, false)?;
+                if !start_minimized {
+                    let startup_app = app.handle().clone();
+                    let ready_app = startup_app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        lightweight::main_window_wait_ready().await;
+                        let _ = startup_app.run_on_main_thread(move || {
+                            show_main_window(&ready_app);
+                        });
+                    });
+                }
             }
             install_tray(app)?;
             gateway_commands::set_app_handle(app.handle().clone());
@@ -471,6 +490,7 @@ pub fn run() {
             commands::launch_codex_plus,
             commands::launch_codex_multi_instance,
             commands::list_codex_multi_instances,
+            commands::restore_codex_multi_instance,
             commands::stop_codex_multi_instance,
             commands::restart_codex_multi_instance,
             commands::list_codex_multi_instance_options,
@@ -479,6 +499,9 @@ pub fn run() {
             commands::set_full_access_lock,
             commands::restart_codex_plus,
             commands::stop_codex_plus,
+            chatgpt_history_commands::import_chatgpt_sidebar,
+            chatgpt_history_commands::import_chatgpt_export,
+            chatgpt_history_commands::save_chatgpt_index,
             commands::load_settings,
             preferences::load_ui_preferences,
             preferences::save_ui_preferences,
@@ -548,6 +571,24 @@ pub fn run() {
             cu_pip::cu_pip_activate,
             computer_use_commands::computer_use_custom_remove,
             computer_use_commands::computer_use_check,
+            skydive_commands::skydive_official_status,
+            skydive_commands::skydive_official_open,
+            skydive_commands::skydive_official_restart,
+            skydive_commands::skydive_providers,
+            skydive_commands::skydive_status,
+            skydive_commands::skydive_enable,
+            skydive_commands::skydive_disable,
+            skydive_commands::skydive_local_token,
+            skydive_commands::skydive_probe,
+            skydive_commands::skydive_hangup,
+            skydive_commands::skydive_bridge_status,
+            skydive_commands::skydive_bridge_diagnose,
+            skydive_commands::skydive_bridge_trust_ca,
+            skydive_commands::skydive_bridge_untrust_ca,
+            skydive_commands::skydive_bridge_install_route,
+            skydive_commands::skydive_bridge_uninstall_route,
+            skydive_commands::skydive_bridge_enable,
+            skydive_commands::skydive_bridge_disable,
             computer_use_commands::computer_use_open_app,
             computer_use_commands::computer_use_browser_extension_status,
             computer_use_commands::computer_use_open_extension_store,
@@ -576,6 +617,8 @@ pub fn run() {
             provider_lookup_commands::fetch_provider_models,
             provider_lookup_commands::lookup_model_prices,
             agent_launch_commands::open_agent_terminal,
+            agent_mcp_commands::list_management_agents,
+            agent_mcp_commands::save_management_agent_paths,
             agent_mcp_commands::load_agent_mcp,
             agent_mcp_commands::save_agent_mcp,
             cloud_sync_commands::cloud_sync_request,
@@ -584,7 +627,9 @@ pub fn run() {
             prompt_presets_commands::prompt_presets_request,
             request_inspect_commands::request_inspect_request,
             resource_import_commands::resource_import_request,
+            gateway_commands::gateway_request_policy_mode,
             gateway_commands::load_gateway,
+            gateway_commands::start_configured_helper,
             gateway_commands::save_gateway_binding,
             gateway_commands::preview_gateway_disconnect,
             gateway_commands::disable_gateway_binding,
@@ -598,11 +643,13 @@ pub fn run() {
             gateway_commands::save_gateway_model_suffix,
             gateway_commands::save_gateway_local_login_discovery,
             gateway_commands::save_gateway_responses_websocket,
+            gateway_commands::sync_codex_websocket_config,
             gateway_commands::save_gateway_redaction,
             gateway_commands::scan_gateway_local_logins,
             gateway_commands::save_gateway_auto_group,
             gateway_commands::save_gateway_auto_group_settings,
             gateway_commands::reorder_gateway_auto_group_members,
+            gateway_commands::sync_gateway_auto_groups_to_provider_order,
             gateway_commands::set_gateway_auto_group_enabled,
             gateway_commands::save_gateway_auto_models,
             gateway_commands::save_gateway_favorites,
@@ -611,10 +658,13 @@ pub fn run() {
             gateway_commands::load_gateway_port,
             gateway_commands::save_gateway_port,
             gateway_commands::save_gateway_subagent_model_policy,
+            gateway_commands::save_gateway_context_preset,
+            gateway_commands::save_gateway_subscription_reset_priority,
             gateway_commands::reset_gateway_key_health,
             gateway_commands::create_gateway_provider,
             gateway_commands::update_gateway_provider,
             gateway_commands::get_native_auth_state,
+            gateway_commands::repair_codex_login_metadata,
             gateway_commands::set_native_auth_account,
             gateway_commands::set_codex_login_identity,
             gateway_commands::add_gateway_provider_key,
@@ -784,10 +834,17 @@ pub fn run() {
             commands::restore_skill_backup,
             commands::delete_skill_backup,
             skill_backup_usage::skill_backup_usage,
+            skill_installer::list_skill_installers,
+            skill_installer::inspect_skill_installer,
+            skill_installer::check_skill_installer,
+            skill_installer::apply_skill_installer,
             commands::upsert_skill_repo,
             commands::inspect_skill_repo,
             commands::delete_skill_repo,
             commands::open_external_url,
+            skydive::check_chatgpt_skydive,
+            skydive::open_chatgpt_skydive,
+            vscode_claude::launch_vscode_claude,
             commands::repair_shortcuts,
             commands::check_update,
             commands::skip_update_version,
@@ -804,6 +861,8 @@ pub fn run() {
             commands::set_watcher_start_codex_on_open,
             commands::load_relay_proxy,
             commands::load_relay_proxies,
+            commands::release_codex_model_catalog,
+            commands::ssh_provider_session,
             commands::set_relay_proxy,
             commands::load_relay_feature,
             commands::set_relay_feature,
@@ -897,6 +956,10 @@ pub fn run() {
                     claude_auto_takeover::stop_supervisor();
                     let app = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
+                        // 最先释放 Skydive 透明路由租约并恢复系统网络，避免被后续慢任务拖入 10s 强杀。
+                        tauri::async_runtime::block_on(
+                            codex_plus_core::gateway::skydive::shutdown(),
+                        );
                         session_retention::wait_for_mutations();
                         // 退出前先等待自有 CLI 任务清理，避免进程退出后遗留执行器。
                         tauri::async_runtime::block_on(
@@ -919,6 +982,9 @@ pub fn run() {
                         app.exit(0);
                     });
                 }
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                codex_plus_core::gateway::skydive::disable();
             }
             #[cfg(target_os = "macos")]
             match event {
@@ -1110,8 +1176,36 @@ pub fn handle_dream_skin_url(url: &str) -> bool {
     }
 }
 
+fn tray_menu_items<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    show_label: &str,
+    windows_label: &str,
+    quit_label: &str,
+) -> tauri::Result<Menu<R>> {
+    let show = MenuItem::with_id(app, TRAY_MENU_SHOW, show_label, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, quit_label, true, None::<&str>)?;
+    let lightweight = app.try_state::<CheckMenuItem<R>>();
+    if cfg!(windows) {
+        let windows = MenuItem::with_id(app, TRAY_MENU_WINDOWS, windows_label, true, None::<&str>)?;
+        if let Some(lightweight) = lightweight.as_deref() {
+            Menu::with_items(app, &[&show, &windows, lightweight, &quit])
+        } else {
+            Menu::with_items(app, &[&show, &windows, &quit])
+        }
+    } else if let Some(lightweight) = lightweight.as_deref() {
+        Menu::with_items(app, &[&show, lightweight, &quit])
+    } else {
+        Menu::with_items(app, &[&show, &quit])
+    }
+}
+
+fn show_codex_windows<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    PENDING_CODEX_WINDOWS.store(true, Ordering::Release);
+    show_main_window(app);
+    let _ = app.emit(MANAGER_NAVIGATION_EVENT, ());
+}
+
 fn install_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, TRAY_MENU_SHOW, "显示主窗口", true, None::<&str>)?;
     let lightweight_item = CheckMenuItem::with_id(
         app,
         TRAY_MENU_LIGHTWEIGHT,
@@ -1120,9 +1214,8 @@ fn install_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         lightweight::enabled(),
         None::<&str>,
     )?;
-    let quit_item = MenuItem::with_id(app, TRAY_MENU_QUIT, "退出程序", true, None::<&str>)?;
-    let tray_menu = Menu::with_items(app, &[&show_item, &lightweight_item, &quit_item])?;
     app.manage(lightweight_item);
+    let tray_menu = tray_menu_items(app.handle(), "显示主窗口", "Codex 窗口", "退出程序")?;
 
     let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&tray_menu)
@@ -1131,6 +1224,7 @@ fn install_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             TRAY_MENU_SHOW => {
                 show_main_window(app);
             }
+            TRAY_MENU_WINDOWS => show_codex_windows(app),
             TRAY_MENU_LIGHTWEIGHT => {
                 if let Err(error) = lightweight::request_from_tray(app) {
                     sync_lightweight_tray(app);
@@ -1526,20 +1620,17 @@ pub(crate) fn sync_webview_visibility<R: tauri::Runtime>(
 fn update_tray_labels<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     show_label: String,
+    windows_label: String,
     quit_label: String,
     lightweight_label: String,
     window_title: String,
 ) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let show_item = MenuItem::with_id(&app, TRAY_MENU_SHOW, &show_label, true, None::<&str>);
-        let quit_item = MenuItem::with_id(&app, TRAY_MENU_QUIT, &quit_label, true, None::<&str>);
-        if let (Ok(show), Ok(quit), Some(lightweight)) =
-            (show_item, quit_item, app.try_state::<CheckMenuItem<R>>())
-        {
+        if let Some(lightweight) = app.try_state::<CheckMenuItem<R>>() {
             let _ = lightweight.set_text(&lightweight_label);
-            if let Ok(menu) = Menu::with_items(&app, &[&show, &*lightweight, &quit]) {
-                let _ = tray.set_menu(Some(menu));
-            }
+        }
+        if let Ok(menu) = tray_menu_items(&app, &show_label, &windows_label, &quit_label) {
+            let _ = tray.set_menu(Some(menu));
         }
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {

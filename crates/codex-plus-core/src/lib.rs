@@ -17,6 +17,7 @@ pub mod ccs_import;
 pub mod cdp;
 pub mod chatgpt_compat;
 pub mod chatgpt_compat_apply;
+pub mod chatgpt_history;
 pub mod claude_auto_takeover;
 pub mod claude_hooks;
 #[cfg(any(target_os = "windows", test))]
@@ -74,6 +75,7 @@ pub mod launcher;
 pub mod macos_window;
 pub mod magpie_import;
 pub mod managed_mcp;
+pub mod management_agents;
 pub mod manager_navigation;
 pub mod mcp_config;
 pub mod model_catalog;
@@ -136,6 +138,7 @@ pub(crate) mod responses_exec_sse;
 pub(crate) mod responses_exec_transport;
 pub(crate) mod responses_websocket;
 pub(crate) mod rollout_file;
+pub mod rollout_read_cache;
 pub mod routes;
 pub mod script_market;
 pub mod secret_store;
@@ -148,6 +151,7 @@ pub mod settings;
 pub mod settings_catalog;
 pub mod side_chat;
 pub mod skills;
+pub mod ssh_provider;
 pub mod ssh_remote_loopback;
 pub mod status;
 pub mod stepwise;
@@ -180,6 +184,11 @@ mod windows_taskbar;
 #[cfg(windows)]
 pub fn windows_create_no_window() -> u32 {
     windows_integration::CREATE_NO_WINDOW
+}
+
+/// 当前进程是否以 Windows 管理员（提权）身份运行；非 Windows 平台恒返回 `false`。
+pub fn windows_current_process_is_elevated() -> bool {
+    windows_integration::current_process_is_elevated()
 }
 
 #[cfg(windows)]
