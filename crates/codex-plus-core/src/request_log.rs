@@ -641,6 +641,15 @@ pub fn finish_request(entry: &RequestLogEntry) {
         logged.route = logged.route.or(recorded.route);
         logged.locally_rejected |= recorded.locally_rejected;
         logged.first_token_ms = logged.first_token_ms.or(recorded.first_token_ms);
+        // 响应头到达前就失败或被取消时，调用方还没有上游响应可同步。
+        // 仅补缺失的尝试记录，正常返回时以最终选中的路由和重试结果为准。
+        if logged.attempts == 0 && recorded.attempts > 0 {
+            logged.attempts = recorded.attempts;
+            logged.auto_retries = recorded.auto_retries;
+            logged.retry_reasons = recorded.retry_reasons;
+            logged.attempt_details = recorded.attempt_details;
+            logged.stream = recorded.stream;
+        }
         if logged.relay_id.is_empty() {
             logged.relay_id = recorded.relay_id;
             logged.relay_name = recorded.relay_name;

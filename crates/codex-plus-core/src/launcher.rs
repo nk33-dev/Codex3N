@@ -3703,8 +3703,8 @@ impl ProxyRequestLog {
         self.written = true;
         let finished_at_ms = current_time_ms();
         self.entry.finish(finished_at_ms);
-        // 非流式响应没有首字概念，用总耗时作为首字耗时展示。
-        if !self.entry.stream && self.entry.first_token_ms.is_none() {
+        // 非流式成功才用总耗时代替首字。连接失败或取消时可能还没有收到任何输出。
+        if self.entry.success && !self.entry.stream && self.entry.first_token_ms.is_none() {
             self.entry.first_token_ms = Some(self.entry.duration_ms);
         }
         crate::request_log::finish_request(&self.entry);
@@ -11594,6 +11594,38 @@ mod tests {
             serde_json::from_slice(&upstream_request[header_end + 4..]).unwrap();
         assert_eq!(upstream_body["model"], "gpt-5.6-sol");
         crate::paths::set_settings_path_for_tests(previous_settings_path);
+    }
+
+    #[test]
+    fn proxy_failure_before_headers_keeps_attempts_without_inventing_output() {
+        use crate::request_log as logs;
+        let _guard = logs::request_log_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("request-log.jsonl");
+        logs::set_request_log_path_for_tests(Some(path.clone()));
+        let mut log = super::ProxyRequestLog::begin("POST", "/responses", None, None);
+        let id = &log.entry.id;
+        logs::update_running_route(id, &logs::RequestTrace::default(), true);
+        logs::update_running_retry(id, 2, 1, vec!["overload".into()]);
+        logs::update_running_attempt_detail(
+            id,
+            logs::RequestAttemptDetail {
+                attempt: 1,
+                code: Some("overload".into()),
+                message: None,
+                delay_ms: Some(200),
+            },
+        );
+        log.record_error("502 Bad Gateway", "上游连接超时".into());
+        drop(log);
+        logs::set_request_log_path_for_tests(None);
+        let saved = logs::read_request_logs_at(&path, 1).unwrap().pop().unwrap();
+        assert!(saved.stream);
+        assert_eq!(saved.first_token_ms, None);
+        assert_eq!((saved.attempts, saved.auto_retries), (2, 1));
+        assert_eq!(saved.retry_reasons, ["overload"]);
+        assert_eq!(saved.attempt_details.len(), 1);
+        assert!(!saved.success);
     }
 
     #[tokio::test]

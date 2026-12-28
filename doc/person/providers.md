@@ -92,6 +92,8 @@ cc-switch 数据库路径 `ccsDbPath` 由共用类型与默认设置提供，后
 
 本地 Responses 代理遇到明确拒绝 `custom exec` 的响应时，通过 `responses_exec.rs` 转为 function 工具并重试一次，JSON 与 SSE 响应分别还原为 custom 工具事件。`responses_exec_transport.rs` 管理协商缓存，`responses_exec_sse.rs` 处理流式事件；`protocol_proxy.rs` 与 `launcher.rs` 仍是请求及 HTTP 转发入口，沿用个人版的来源检查和 CORS。验证见 `responses_exec_compatibility.rs` 与 helper 转发测试。
 
+Codex 的 HTTP 流式回复进入 `launcher/proxy_stream.rs::deliver_http_stream` 后，转发期间继续监听客户端连接。客户端停止并断开时立即结束本次转发，释放上游连接和并发名额；不按会话编号取消，避免误停同会话的新请求。已收到的用量保留，未完整交付不登记回执。响应头到达前就失败的请求保留已记录的尝试次数和重试原因，没有输出时首字耗时留空。
+
 网关供应商的 `gateway_proxy` 由 `relay_proxy::proxy_for_relay` 解析，不读取同 ID 的直连代理配置。`http_client::client_for_relay_url` 以实际目标 URL 判断环回，环回显式直连，其余保持供应商代理、PAC 与连接池；模型发现、协议转换和测试请求使用同一规则。
 
 供应商级 `multiAgent`、`stripImageGenerationTool`、`localCompactionPromptAtEnd` 与聚合审批成员 `autoReviewRelayId` 由共用类型保存。xAI 的请求整理与工具还原沿用 `xai_responses.rs`；审批模型、起名模型、网关模型窗口和思考档位不改变个人版显式窗口覆盖规则。
