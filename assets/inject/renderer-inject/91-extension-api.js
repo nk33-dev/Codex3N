@@ -338,17 +338,12 @@
 
   /** 会话行按钮重画：按最新行操作指纹批量重建（或摘掉）按钮组并合并测量布局。 */
   function refreshExtensionSessionRows() {
-    try {
-      const layouts = [];
-      for (const row of sessionRows()) {
-        // 「…」按钮只在有菜单项时出现：拓展注册 / 注销会话行操作后立刻按新指纹
-        // 重建（或摘掉）这一行的按钮组，不用等下一次扫描；布局统一入队批量测量，
-        // 避免逐行读写样式触发布局抖动（#3686）。
-        tryAttachButton(row, layouts);
-      }
-      if (layouts.length) syncActionGroupLayouts(layouts);
-      archivedPageRows().forEach(attachArchivedPageDeleteButton);
-    } catch {}
+    // 拓展注册变更与侧栏重建共用一次批处理，只对新挂载的按钮测量布局（#3686）。
+    const layouts = [];
+    const actions = sessionRowActionItems();
+    for (const row of sessionRows()) tryAttachButton(row, layouts, actions);
+    if (layouts.length) syncActionGroupLayouts(layouts);
+    archivedPageRows().forEach(attachArchivedPageDeleteButton);
   }
 
   /**

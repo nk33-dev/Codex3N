@@ -173,6 +173,7 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
     return row;
   });
 
+  let menuSweeps = 0;
   const documentMock = {
     body,
     createElement(tag: string) {
@@ -180,6 +181,7 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
       return makeNode(tag, "", rect);
     },
     querySelectorAll(selector: string) {
+      if (selector === ".codex-session-more-menu") menuSweeps++;
       return body.querySelectorAll(selector);
     },
   };
@@ -203,7 +205,7 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
     sessionRows: () => rows,
     archivedPageRows: () => [],
     attachArchivedPageDeleteButton: () => {},
-    sessionRefFromRow: (row: FakeNode) => ({ session_id: row.getAttribute("data-app-action-sidebar-thread-id") || "", title: "t" }),
+    sessionIdentityFromRow: (row: FakeNode) => ({ session_id: row.getAttribute("data-app-action-sidebar-thread-id") || "" }),
     isClientNewThreadId: () => false,
     sessionInlineActionsMissing: () => false,
     configureSvgActionButton: () => {},
@@ -237,6 +239,7 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
     extract("isSafeCodexPlusSvgMarkup"),
     extract("sessionRowActionIconMarkup"),
     extract("attachButton"),
+    extract("recordScanFailure"),
     extract("tryAttachButton"),
     extract("refreshExtensionSessionRows"),
     `const __origSyncLayouts = syncActionGroupLayouts;`,
@@ -306,4 +309,6 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
   assert.deepEqual(batchSizes, [], "全部行操作撤销后不应再触发布局测量");
   assert.equal(reads, 0, "全部行操作撤销后不应读取几何尺寸");
   assert.ok(rows.every((row) => row.querySelector(".codex-session-actions") === null));
+  assert.equal(body.querySelectorAll(".codex-session-more-menu").length, 0, "撤销操作时同步清掉挂在页面上的菜单");
+  assert.equal(menuSweeps, 0, "单行重建不应反复查找整个页面的菜单");
 });

@@ -28,6 +28,10 @@
 
 扫描调度由 `98-scan-schedule.js` 保持唯一入口，200 ms 内合并侧栏、会话、菜单、壳层及模型任务；未知宿主结构完整刷新兜底。消息正文的无关变化不刷新整套增强，延迟扫描只保留一帧。导航、隐藏和重新注入会取消旧任务；隐藏期间只记脏状态，恢复后补扫一次，供应商心跳和原生后台任务不受影响。每次执行扫描先复位排队标记，否则后续变更全被丢弃。
 
+插件市场补丁与聊天界面共用 `Array.prototype.filter`。先执行原生过滤，只有符合市场规则且确实删掉候选项时才读开关；不要把 `codexPlusSettings()` 放回每次过滤的入口。普通回调和市场开关的回归见 `marketplace-response-lifecycle.test.ts`。
+
+侧栏和壳层变更才批量刷新会话按钮，单独更新侧栏不刷新模型目录。重建行时通过按钮组释放对应菜单，整行卸载由观察器清理。按钮挂载、会话编号徽章、已删和失效行过滤只用 `sessionIdentityFromRow` 识别编号，临时行仍要核对原生会话信息。删除、导出等实际操作通过 `sessionRefFromRow` 重新确认主机和标题，不在复用的行节点上缓存身份。
+
 图标栏入口由 `40-backend-settings.js::codexPlusRailInsertAnchor` 定位：优先插在自动化等非固定入口之后；启动时宿主先只渲染主页和自定义，自动化约晚 1 秒出现，这段时间退到主页那一项之后，下一轮侧栏扫描再挪到自动化后面。没有任何原生入口时暂不插入。第三方拓展入口（`92-extension-host.js::refreshCodexPlusRailNavigation`）共用该锚点。位置已正确时不写 DOM。验证见 `rail-navigation.test.ts`。
 
 原生 Fast 由 `codexAppNativeFastUnlock` 控制，默认关闭；通过官方原生开关选择服务等级，旧自定义徽章在重注入时清理。供应商仍决定实际支持和计费。

@@ -546,7 +546,7 @@
   const codexAppServerClientCaptureMarker = "AppServerRequestClient is missing a message dispatcher";
   const codexAppServerClientCaptureAnchor = "async sendRequest(";
   const codexRemoteSessionRecoveryVersion = "8";
-  const codexPluginMarketplaceUnlockVersion = "18";
+  const codexPluginMarketplaceUnlockVersion = "19";
   const codexPlusDreamSkinStyleId = "codex-dream-skin-style";
   const codexPlusDreamSkinPlatform = String(window.__CODEX_PLUS_DREAM_SKIN_PLATFORM__ || "macos");
   const codexPlusDreamSkinRevision = String(window.__CODEX_PLUS_DREAM_SKIN_REVISION__ || "1");
@@ -32317,17 +32317,22 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     }
     const patchedFilter = function codexPluginBuildFlavorFilterPatch(callback, thisArg) {
       const filtered = originalFilter.call(this, callback, thisArg);
-      if (!codexPluginMarketplacePatchEnabled()) return filtered;
-      if (filtered.length === this.length) return filtered;
-      if (isCodexPluginBuildFlavorFilter(callback, this, filtered)) {
+      // 1、全窗口共享此入口。先排除普通过滤，不读设置、不再遍历业务数组。
+      if (!Array.isArray(this) || filtered.length === this.length || callback === Boolean) return filtered;
+      const source = codexPluginFilterCallbackSource(callback);
+      // 2、只有确实剔除了市场条目的回调才需要确认开关。不能缓存开关，停用应立即生效。
+      if (source.includes("marketplaceName") && isCodexPluginBuildFlavorFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_build_flavor_filter_bypassed", { pluginCount: this.length });
         return Array.from(this);
       }
-      if (isCodexPluginMarketplaceHiddenFilter(callback, this, filtered)) {
+      if (source.includes("includes") && isCodexPluginMarketplaceHiddenFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_marketplace_hidden_filter_bypassed", { marketplaceCount: this.length });
         return Array.from(this);
       }
-      if (isCodexPluginFeaturedFilter(callback, this, filtered)) {
+      if (source.includes("null") && isCodexPluginFeaturedFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_featured_filter_bypassed", { featuredCount: this.length });
         return Array.from(this);
       }
@@ -33035,16 +33040,21 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   function localSessionHealthRowId(row) {
     const hostId = row.getAttribute("data-app-action-sidebar-thread-host-id");
-    const ref = sessionRefFromRow(row);
+    const ref = sessionIdentityFromRow(row);
     // 主机归属不明的旧版行、云端聊天和 SSH 会话都不能套用本机文件检查结果。
     if (hostId !== "local" && !(hostId == null && /^local:/i.test(ref.session_id))) return "";
     return normalizedCodexThreadUuid(ref.session_id).toLowerCase();
   }
 
   function applyInvalidSessionVisibility() {
+    // 没有已确认的失效会话时，只需恢复上次隐藏的行，不必解析整个侧栏。
+    if (!verifiedInvalidSessionIds.size || codexPlusBackendSettings.enhancementsEnabled === false) {
+      document.querySelectorAll("[data-codex-invalid-session-hidden]").forEach((row) => row.removeAttribute("data-codex-invalid-session-hidden"));
+      return;
+    }
     sessionRows().forEach((row) => {
       const id = localSessionHealthRowId(row);
-      const hidden = codexPlusBackendSettings.enhancementsEnabled !== false && !!id && verifiedInvalidSessionIds.has(id);
+      const hidden = !!id && verifiedInvalidSessionIds.has(id);
       const marker = row.getAttribute("data-codex-invalid-session-hidden");
       if (hidden && marker !== "true") row.setAttribute("data-codex-invalid-session-hidden", "true");
       else if (!hidden && marker !== null) row.removeAttribute("data-codex-invalid-session-hidden");
@@ -33296,13 +33306,16 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return [...candidates.values()][0];
   }
 
-  function sessionRefFromRow(row) {
-    const href = row.getAttribute("href") || row.querySelector("a")?.getAttribute("href") || "";
-    const idMatch = href.match(/(?:session|conversation|thread)[=/:-]([A-Za-z0-9_.-]+)/i) || href.match(/([A-Za-z0-9_-]{8,})$/);
+  // 侧栏展示只需要编号。正式行的属性已足够，临时行仍走原来的冲突和归属检查。
+  function sessionIdentityFromRow(row) {
     const codexThreadId = row.getAttribute("data-app-action-sidebar-thread-id") || "";
     const scopedThread = codexThreadId.match(/^(.+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
-    const fallbackId = row.getAttribute("data-session-id") || row.getAttribute("data-testid") || "";
     const placeholderThreadId = isClientNewThreadId(codexThreadId);
+    const formalId = normalizedCodexThreadUuid(codexThreadId) || scopedThread?.[2];
+    if (formalId && !placeholderThreadId) return { session_id: formalId, scopedHost: scopedThread?.[1] };
+    const href = row.getAttribute("href") || row.querySelector("a")?.getAttribute("href") || "";
+    const idMatch = href.match(/(?:session|conversation|thread)[=/:-]([A-Za-z0-9_.-]+)/i) || href.match(/([A-Za-z0-9_-]{8,})$/);
+    const fallbackId = row.getAttribute("data-session-id") || row.getAttribute("data-testid") || "";
     const hrefId = idMatch && idMatch[1];
     const canonicalHrefId = normalizedCodexThreadUuid(hrefId);
     const hrefIsTemporary = isClientNewThreadId(href)
@@ -33315,16 +33328,17 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       && canonicalHrefId.toLowerCase() !== resolvedPlaceholderId.toLowerCase());
     const sessionId = placeholderThreadId
       ? (hrefIsTemporary || placeholderConflict ? "" : canonicalHrefId || resolvedPlaceholderId)
-      : normalizedCodexThreadUuid(codexThreadId)
-        || (scopedThread ? scopedThread[2] : "")
-        || canonicalHrefId
-        || codexThreadId
-        || hrefId
-        || fallbackId;
+      : canonicalHrefId || codexThreadId || hrefId || fallbackId;
+    return { session_id: sessionId, scopedHost: scopedThread?.[1] };
+  }
+
+  // 执行操作时重新读当前行，不跨扫描缓存主机，避免虚拟列表复用节点后误操作。
+  function sessionRefFromRow(row) {
+    const { session_id: sessionId, scopedHost } = sessionIdentityFromRow(row);
     const titleNode = row.querySelector(`${selectors.threadTitle}, .truncate.select-none, .truncate.text-base`);
     const rawTitle = (titleNode?.textContent || (titleNode ? "" : (row.textContent || "Untitled session")));
     const title = (titleNode ? rawTitle : rawTitle.replace(/\s*(导出|删除|移动|移出项目)(\s*(导出|删除|移动|移出项目))*$/g, "")).trim().slice(0, 160);
-    return { session_id: sessionId, title, host_id: sessionHostIdFromRow(row, sessionId, scopedThread?.[1]) };
+    return { session_id: sessionId, title, host_id: sessionHostIdFromRow(row, sessionId, scopedHost) };
   }
 
   function sessionHostIdFromRow(row, sessionId, scopedHost) {
@@ -33599,7 +33613,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
   }
 
   function installThreadIdBadge(row) {
-    const ref = sessionRefFromRow(row);
+    const ref = sessionIdentityFromRow(row);
     if (!ref.session_id) {
       removeThreadIdBadges(row);
       return;
@@ -40608,14 +40622,16 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
    * 只在标记状态变化时写属性，React 复用节点给别的会话时会把标记摘掉；
    * 标记属性不在扫描 observer 的 attributeFilter 里，不会引发自喂扫描。
    */
+  function syncDeletedSessionRow(row, uuids) {
+    const hidden = uuids.size > 0 && uuids.has(deletedSessionUuid(sessionIdentityFromRow(row).session_id));
+    if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
+    else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
+  }
+
   function filterDeletedSessionRows() {
     const uuids = deletedSessionUuids();
     if (!uuids.size && !document.querySelector(`[${deletedSessionRowMarker}]`)) return;
-    for (const row of sessionRows()) {
-      const hidden = uuids.size > 0 && uuids.has(deletedSessionUuid(sessionRefFromRow(row).session_id));
-      if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
-      else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
-    }
+    for (const row of sessionRows()) syncDeletedSessionRow(row, uuids);
   }
 
   /**
@@ -40646,11 +40662,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       if (mutation.type === "attributes") collect(mutation.target);
       else mutation.addedNodes?.forEach?.(collect);
     }
-    for (const row of rows) {
-      const hidden = uuids.has(deletedSessionUuid(sessionRefFromRow(row).session_id));
-      if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
-      else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
-    }
+    for (const row of rows) syncDeletedSessionRow(row, uuids);
   }
 
   /**
@@ -43402,10 +43414,12 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
   }
 
   function removeActionGroups(row) {
-    document.querySelectorAll(`.${moreMenuClass}`).forEach((menu) => {
-      if (menu.__codexSessionMoreRow === row) disposeSessionMoreMenu(menu);
+    // 按钮组持有挂在 body 上的菜单。逐行重建时只释放本组菜单，脱离行的孤儿由观察器清理。
+    row.querySelectorAll(`.${actionGroupClass}`).forEach((group) => {
+      const menu = group.__codexSessionMoreMenu;
+      if (menu?.__codexSessionMoreGroup === group) disposeSessionMoreMenu(menu);
+      group.remove();
     });
-    row.querySelectorAll(`.${actionGroupClass}`).forEach((group) => group.remove());
   }
 
   function closeSessionMoreMenu(menu, { refocus = false } = {}) {
@@ -43855,11 +43869,10 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     };
   }
 
-  function attachButton(row, pendingLayouts) {
-    const ref = sessionRefFromRow(row);
+  function attachButton(row, pendingLayouts, actions = sessionRowActionItems()) {
+    const ref = sessionIdentityFromRow(row);
     const uncreated = !ref.session_id && isClientNewThreadId(row.getAttribute("data-app-action-sidebar-thread-id"));
-    const items = sessionRowActionItems().filter((item) => ref.session_id
-      || (uncreated && item.scriptKey === "builtin:session-delete"));
+    const items = ref.session_id ? actions : actions.filter((item) => uncreated && item.scriptKey === "builtin:session-delete");
     const inlineItems = items.filter((item) => item.placement === "inline");
     // 菜单指纹：项变了（拓展注册 / 注销）就整组重建；空串表示没有菜单项，不渲染「…」按钮。
     const moreMenuKey = items.filter((item) => item.placement !== "inline").map((item) => `ext:${item.id}`).join("|");
@@ -43956,12 +43969,11 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     else syncActionGroupLayout(row, group);
   }
 
-  function tryAttachButton(row, pendingLayouts) {
+  function tryAttachButton(row, pendingLayouts, actions) {
     try {
-      attachButton(row, pendingLayouts);
+      attachButton(row, pendingLayouts, actions);
     } catch (error) {
-      window.__codexSessionDeleteAttachButtonFailures = window.__codexSessionDeleteAttachButtonFailures || [];
-      window.__codexSessionDeleteAttachButtonFailures.push(String(error?.stack || error));
+      recordScanFailure(window.__codexSessionDeleteAttachButtonFailures ||= [], error);
     }
   }
 
@@ -44967,17 +44979,12 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   /** 会话行按钮重画：按最新行操作指纹批量重建（或摘掉）按钮组并合并测量布局。 */
   function refreshExtensionSessionRows() {
-    try {
-      const layouts = [];
-      for (const row of sessionRows()) {
-        // 「…」按钮只在有菜单项时出现：拓展注册 / 注销会话行操作后立刻按新指纹
-        // 重建（或摘掉）这一行的按钮组，不用等下一次扫描；布局统一入队批量测量，
-        // 避免逐行读写样式触发布局抖动（#3686）。
-        tryAttachButton(row, layouts);
-      }
-      if (layouts.length) syncActionGroupLayouts(layouts);
-      archivedPageRows().forEach(attachArchivedPageDeleteButton);
-    } catch {}
+    // 拓展注册变更与侧栏重建共用一次批处理，只对新挂载的按钮测量布局（#3686）。
+    const layouts = [];
+    const actions = sessionRowActionItems();
+    for (const row of sessionRows()) tryAttachButton(row, layouts, actions);
+    if (layouts.length) syncActionGroupLayouts(layouts);
+    archivedPageRows().forEach(attachArchivedPageDeleteButton);
   }
 
   /**
@@ -54182,15 +54189,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       }
     }
     if (work.shell || work.sidebar) {
-      installCodexPlusNavigationEntries();
-      // rail 可能晚于注入挂载；安装函数按节点 ID 保持幂等。
-      refreshCodexPlusRailNavigation();
-      installCodexPlusPageNavigationCloseHandler();
-      scheduleBackendHeartbeat();
       installDeleteButtonEventDelegation();
-    }
-    if (work.shell || work.conversation || work.menus) {
-      refreshCodexServiceTierControls();
     }
     // 拓展注册的图标栏入口也在这里补（见 installCodexPlusNavigationEntries）。
     installCodexPlusNavigationEntries();
@@ -54638,13 +54637,12 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     runCodexPlusScanSteps();
     runScanStep(syncLocalContinuationButton);
     // 会话行的操作按钮组、归档页的行按钮是删除、导出与第三方拓展 rowAction 共用的宿主，留在内核里扫描。
-    const layouts = [];
-    for (const row of sessionRows()) tryAttachButton(row, layouts);
-    syncActionGroupLayouts(layouts);
-    updateDeleteButtonOffsets();
-    archivedPageRows().forEach(attachArchivedPageDeleteButton);
+    if (work.shell || work.sidebar) {
+      refreshExtensionSessionRows();
+      updateDeleteButtonOffsets();
+    }
     removeLegacyCodexServiceTierBadges();
-    refreshCodexModelWhitelistFromScan(window.__codexSessionDeleteLastMutations);
+    if (work.shell || work.models) refreshCodexModelWhitelistFromScan();
   }
 
   /**
@@ -54681,9 +54679,15 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     try {
       step();
     } catch (error) {
-      window.__codexSessionDeleteScanFailures = window.__codexSessionDeleteScanFailures || [];
-      window.__codexSessionDeleteScanFailures.push(String(error?.stack || error));
+      recordScanFailure(window.__codexSessionDeleteScanFailures ||= [], error);
     }
+  }
+
+  function recordScanFailure(failures, error) {
+    // 长会话里同一故障会随每轮扫描重现。保留最近的不同现场，兼容重注入前的记录。
+    const message = String(error?.stack || error);
+    if (failures.at(-1) !== message) failures.push(message);
+    if (failures.length > 100) failures.splice(0, failures.length - 100);
   }
 
   function scan(work = codexPlusAllScanWork) {
@@ -63644,7 +63648,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         if (matches(selectors.appHeader)) { work.shell = true; classified = true; }
       }
       // 宿主新结构暂时不能归类时，保留完整刷新兜底。
-      if (!classified) Object.assign(work, codexPlusAllScanWork);
+      if (!classified) return { ...codexPlusAllScanWork };
+      if (work.sidebar && work.conversation && work.menus && work.shell) break;
     }
     return work;
   }
@@ -63658,14 +63663,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     if (slotsNeedScan) work.conversation = work.shell = true;
     if (!Object.keys(work).length && !Object.keys(codexPlusPendingScanWork).length) return;
     Object.assign(codexPlusPendingScanWork, work);
-    if (document.hidden || codexPlusScanComposing) {
-      window.__codexSessionDeleteLastMutations = null;
-      return;
-    }
-    // 不长期持有卸载的消息子树；超过上限让模型适配走完整刷新。
-    const previous = window.__codexSessionDeleteLastMutations;
-    const combined = mutations && previous !== null ? [...(previous || []), ...mutations] : null;
-    window.__codexSessionDeleteLastMutations = combined?.length <= 80 ? combined : null;
+    // 仅保存待刷新的区域，不让已卸载的会话节点随变更记录常驻。
+    if (document.hidden || codexPlusScanComposing) return;
     if (window.__codexSessionDeleteScanPending) {
       // 新行、身份变化、审批、弹窗及宿主按钮补挂仍按原有时序运行。
       if (sidebarScanDeadline && (sessionActionsNeedScan || slotsNeedScan || !sidebarRowContentOnly(mutations))) {
@@ -63739,7 +63738,6 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     clearTimeout(window.__codexSessionDeleteScanTimer);
     window.__codexSessionDeleteScanTimer = null;
     window.__codexSessionDeleteScanPending = false;
-    window.__codexSessionDeleteLastMutations = undefined;
     window.__codexSessionDeleteObserver?.disconnect();
     clearInterval(window.__codexPlusSidebarNavRetryTimer);
     document.removeEventListener("visibilitychange", onCodexPlusScanVisibility);

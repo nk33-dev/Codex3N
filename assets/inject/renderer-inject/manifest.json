@@ -143,7 +143,7 @@
     {
       "name": "60-plugin-marketplace.js",
       "description": "插件市场请求/响应补丁、本地兜底与合并",
-      "lines": 1773
+      "lines": 1787
     },
     {
       "name": "62-plugin-market-adapter.js",
@@ -163,7 +163,7 @@
     {
       "name": "80-session-share.js",
       "description": "会话运行时工具：提示条、会话删除与撤销、Markdown 导出",
-      "lines": 983
+      "lines": 981
     },
     {
       "name": "81-capacity-auto-retry.js",
@@ -208,7 +208,7 @@
     {
       "name": "91-extension-api.js",
       "description": "对外接口层 window.codexPlus：路由白名单、UI 注册、toast",
-      "lines": 605
+      "lines": 600
     },
     {
       "name": "91-extension-runtime.js",
@@ -273,7 +273,7 @@
     {
       "name": "95-conversation-view.js",
       "description": "会话视图运行时、官方用量策略重写、扫描主循环",
-      "lines": 775
+      "lines": 772
     },
     {
       "name": "96-feature-lab.js",
@@ -338,7 +338,7 @@
     {
       "name": "98-scan-schedule.js",
       "description": "扫描相关性判定与调度，启动重试",
-      "lines": 344
+      "lines": 338
     },
     {
       "name": "98-avatar-overlay-layout.js",

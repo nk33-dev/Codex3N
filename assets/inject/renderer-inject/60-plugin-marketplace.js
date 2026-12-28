@@ -32,17 +32,22 @@
     }
     const patchedFilter = function codexPluginBuildFlavorFilterPatch(callback, thisArg) {
       const filtered = originalFilter.call(this, callback, thisArg);
-      if (!codexPluginMarketplacePatchEnabled()) return filtered;
-      if (filtered.length === this.length) return filtered;
-      if (isCodexPluginBuildFlavorFilter(callback, this, filtered)) {
+      // 1、全窗口共享此入口。先排除普通过滤，不读设置、不再遍历业务数组。
+      if (!Array.isArray(this) || filtered.length === this.length || callback === Boolean) return filtered;
+      const source = codexPluginFilterCallbackSource(callback);
+      // 2、只有确实剔除了市场条目的回调才需要确认开关。不能缓存开关，停用应立即生效。
+      if (source.includes("marketplaceName") && isCodexPluginBuildFlavorFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_build_flavor_filter_bypassed", { pluginCount: this.length });
         return Array.from(this);
       }
-      if (isCodexPluginMarketplaceHiddenFilter(callback, this, filtered)) {
+      if (source.includes("includes") && isCodexPluginMarketplaceHiddenFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_marketplace_hidden_filter_bypassed", { marketplaceCount: this.length });
         return Array.from(this);
       }
-      if (isCodexPluginFeaturedFilter(callback, this, filtered)) {
+      if (source.includes("null") && isCodexPluginFeaturedFilter(callback, this, filtered)) {
+        if (!codexPluginMarketplacePatchEnabled()) return filtered;
         sendCodexPlusDiagnostic("plugin_featured_filter_bypassed", { featuredCount: this.length });
         return Array.from(this);
       }
@@ -750,16 +755,21 @@
 
   function localSessionHealthRowId(row) {
     const hostId = row.getAttribute("data-app-action-sidebar-thread-host-id");
-    const ref = sessionRefFromRow(row);
+    const ref = sessionIdentityFromRow(row);
     // 主机归属不明的旧版行、云端聊天和 SSH 会话都不能套用本机文件检查结果。
     if (hostId !== "local" && !(hostId == null && /^local:/i.test(ref.session_id))) return "";
     return normalizedCodexThreadUuid(ref.session_id).toLowerCase();
   }
 
   function applyInvalidSessionVisibility() {
+    // 没有已确认的失效会话时，只需恢复上次隐藏的行，不必解析整个侧栏。
+    if (!verifiedInvalidSessionIds.size || codexPlusBackendSettings.enhancementsEnabled === false) {
+      document.querySelectorAll("[data-codex-invalid-session-hidden]").forEach((row) => row.removeAttribute("data-codex-invalid-session-hidden"));
+      return;
+    }
     sessionRows().forEach((row) => {
       const id = localSessionHealthRowId(row);
-      const hidden = codexPlusBackendSettings.enhancementsEnabled !== false && !!id && verifiedInvalidSessionIds.has(id);
+      const hidden = !!id && verifiedInvalidSessionIds.has(id);
       const marker = row.getAttribute("data-codex-invalid-session-hidden");
       if (hidden && marker !== "true") row.setAttribute("data-codex-invalid-session-hidden", "true");
       else if (!hidden && marker !== null) row.removeAttribute("data-codex-invalid-session-hidden");
@@ -1011,13 +1021,16 @@
     return [...candidates.values()][0];
   }
 
-  function sessionRefFromRow(row) {
-    const href = row.getAttribute("href") || row.querySelector("a")?.getAttribute("href") || "";
-    const idMatch = href.match(/(?:session|conversation|thread)[=/:-]([A-Za-z0-9_.-]+)/i) || href.match(/([A-Za-z0-9_-]{8,})$/);
+  // 侧栏展示只需要编号。正式行的属性已足够，临时行仍走原来的冲突和归属检查。
+  function sessionIdentityFromRow(row) {
     const codexThreadId = row.getAttribute("data-app-action-sidebar-thread-id") || "";
     const scopedThread = codexThreadId.match(/^(.+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
-    const fallbackId = row.getAttribute("data-session-id") || row.getAttribute("data-testid") || "";
     const placeholderThreadId = isClientNewThreadId(codexThreadId);
+    const formalId = normalizedCodexThreadUuid(codexThreadId) || scopedThread?.[2];
+    if (formalId && !placeholderThreadId) return { session_id: formalId, scopedHost: scopedThread?.[1] };
+    const href = row.getAttribute("href") || row.querySelector("a")?.getAttribute("href") || "";
+    const idMatch = href.match(/(?:session|conversation|thread)[=/:-]([A-Za-z0-9_.-]+)/i) || href.match(/([A-Za-z0-9_-]{8,})$/);
+    const fallbackId = row.getAttribute("data-session-id") || row.getAttribute("data-testid") || "";
     const hrefId = idMatch && idMatch[1];
     const canonicalHrefId = normalizedCodexThreadUuid(hrefId);
     const hrefIsTemporary = isClientNewThreadId(href)
@@ -1030,16 +1043,17 @@
       && canonicalHrefId.toLowerCase() !== resolvedPlaceholderId.toLowerCase());
     const sessionId = placeholderThreadId
       ? (hrefIsTemporary || placeholderConflict ? "" : canonicalHrefId || resolvedPlaceholderId)
-      : normalizedCodexThreadUuid(codexThreadId)
-        || (scopedThread ? scopedThread[2] : "")
-        || canonicalHrefId
-        || codexThreadId
-        || hrefId
-        || fallbackId;
+      : canonicalHrefId || codexThreadId || hrefId || fallbackId;
+    return { session_id: sessionId, scopedHost: scopedThread?.[1] };
+  }
+
+  // 执行操作时重新读当前行，不跨扫描缓存主机，避免虚拟列表复用节点后误操作。
+  function sessionRefFromRow(row) {
+    const { session_id: sessionId, scopedHost } = sessionIdentityFromRow(row);
     const titleNode = row.querySelector(`${selectors.threadTitle}, .truncate.select-none, .truncate.text-base`);
     const rawTitle = (titleNode?.textContent || (titleNode ? "" : (row.textContent || "Untitled session")));
     const title = (titleNode ? rawTitle : rawTitle.replace(/\s*(导出|删除|移动|移出项目)(\s*(导出|删除|移动|移出项目))*$/g, "")).trim().slice(0, 160);
-    return { session_id: sessionId, title, host_id: sessionHostIdFromRow(row, sessionId, scopedThread?.[1]) };
+    return { session_id: sessionId, title, host_id: sessionHostIdFromRow(row, sessionId, scopedHost) };
   }
 
   function sessionHostIdFromRow(row, sessionId, scopedHost) {
@@ -1314,7 +1328,7 @@
   }
 
   function installThreadIdBadge(row) {
-    const ref = sessionRefFromRow(row);
+    const ref = sessionIdentityFromRow(row);
     if (!ref.session_id) {
       removeThreadIdBadges(row);
       return;

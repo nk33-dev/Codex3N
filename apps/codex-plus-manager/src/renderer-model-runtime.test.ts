@@ -75,7 +75,7 @@ test("线程徽章重复安装保留标题的父节点和顺序", () => {
   const title: Node = { parentElement: parent, dataset: {}, textContent: "会话", className: "title", setAttribute() {}, remove() { throw new Error("官方标题不应移除"); } };
   children.push(title);
   const row = { dataset: {}, querySelectorAll: () => [], querySelector: () => children.find((node) => node.className === "badge") || null };
-  const install = new Function("document", "sessionRefFromRow", "threadIdBadgeMeta", "threadIdBadgeTitleNode", `
+  const install = new Function("document", "sessionIdentityFromRow", "threadIdBadgeMeta", "threadIdBadgeTitleNode", `
     const threadIdBadgeClass = "badge", codexThreadIdBadgeVersion = "test";
     ${runtimeSource("threadIdBadgeInsertBefore", "unwrapThreadIdBadgeWrappers", "installThreadIdBadge")}
     return installThreadIdBadge;

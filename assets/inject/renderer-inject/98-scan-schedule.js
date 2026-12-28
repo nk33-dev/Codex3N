@@ -179,7 +179,8 @@
         if (matches(selectors.appHeader)) { work.shell = true; classified = true; }
       }
       // 宿主新结构暂时不能归类时，保留完整刷新兜底。
-      if (!classified) Object.assign(work, codexPlusAllScanWork);
+      if (!classified) return { ...codexPlusAllScanWork };
+      if (work.sidebar && work.conversation && work.menus && work.shell) break;
     }
     return work;
   }
@@ -193,14 +194,8 @@
     if (slotsNeedScan) work.conversation = work.shell = true;
     if (!Object.keys(work).length && !Object.keys(codexPlusPendingScanWork).length) return;
     Object.assign(codexPlusPendingScanWork, work);
-    if (document.hidden || codexPlusScanComposing) {
-      window.__codexSessionDeleteLastMutations = null;
-      return;
-    }
-    // 不长期持有卸载的消息子树；超过上限让模型适配走完整刷新。
-    const previous = window.__codexSessionDeleteLastMutations;
-    const combined = mutations && previous !== null ? [...(previous || []), ...mutations] : null;
-    window.__codexSessionDeleteLastMutations = combined?.length <= 80 ? combined : null;
+    // 仅保存待刷新的区域，不让已卸载的会话节点随变更记录常驻。
+    if (document.hidden || codexPlusScanComposing) return;
     if (window.__codexSessionDeleteScanPending) {
       // 新行、身份变化、审批、弹窗及宿主按钮补挂仍按原有时序运行。
       if (sidebarScanDeadline && (sessionActionsNeedScan || slotsNeedScan || !sidebarRowContentOnly(mutations))) {
@@ -274,7 +269,6 @@
     clearTimeout(window.__codexSessionDeleteScanTimer);
     window.__codexSessionDeleteScanTimer = null;
     window.__codexSessionDeleteScanPending = false;
-    window.__codexSessionDeleteLastMutations = undefined;
     window.__codexSessionDeleteObserver?.disconnect();
     clearInterval(window.__codexPlusSidebarNavRetryTimer);
     document.removeEventListener("visibilitychange", onCodexPlusScanVisibility);

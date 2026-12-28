@@ -239,15 +239,7 @@
       }
     }
     if (work.shell || work.sidebar) {
-      installCodexPlusNavigationEntries();
-      // rail 可能晚于注入挂载；安装函数按节点 ID 保持幂等。
-      refreshCodexPlusRailNavigation();
-      installCodexPlusPageNavigationCloseHandler();
-      scheduleBackendHeartbeat();
       installDeleteButtonEventDelegation();
-    }
-    if (work.shell || work.conversation || work.menus) {
-      refreshCodexServiceTierControls();
     }
     // 拓展注册的图标栏入口也在这里补（见 installCodexPlusNavigationEntries）。
     installCodexPlusNavigationEntries();
@@ -695,13 +687,12 @@
     runCodexPlusScanSteps();
     runScanStep(syncLocalContinuationButton);
     // 会话行的操作按钮组、归档页的行按钮是删除、导出与第三方拓展 rowAction 共用的宿主，留在内核里扫描。
-    const layouts = [];
-    for (const row of sessionRows()) tryAttachButton(row, layouts);
-    syncActionGroupLayouts(layouts);
-    updateDeleteButtonOffsets();
-    archivedPageRows().forEach(attachArchivedPageDeleteButton);
+    if (work.shell || work.sidebar) {
+      refreshExtensionSessionRows();
+      updateDeleteButtonOffsets();
+    }
     removeLegacyCodexServiceTierBadges();
-    refreshCodexModelWhitelistFromScan(window.__codexSessionDeleteLastMutations);
+    if (work.shell || work.models) refreshCodexModelWhitelistFromScan();
   }
 
   /**
@@ -738,9 +729,15 @@
     try {
       step();
     } catch (error) {
-      window.__codexSessionDeleteScanFailures = window.__codexSessionDeleteScanFailures || [];
-      window.__codexSessionDeleteScanFailures.push(String(error?.stack || error));
+      recordScanFailure(window.__codexSessionDeleteScanFailures ||= [], error);
     }
+  }
+
+  function recordScanFailure(failures, error) {
+    // 长会话里同一故障会随每轮扫描重现。保留最近的不同现场，兼容重注入前的记录。
+    const message = String(error?.stack || error);
+    if (failures.at(-1) !== message) failures.push(message);
+    if (failures.length > 100) failures.splice(0, failures.length - 100);
   }
 
   function scan(work = codexPlusAllScanWork) {

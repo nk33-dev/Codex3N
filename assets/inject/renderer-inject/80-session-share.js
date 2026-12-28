@@ -482,14 +482,16 @@
    * 只在标记状态变化时写属性，React 复用节点给别的会话时会把标记摘掉；
    * 标记属性不在扫描 observer 的 attributeFilter 里，不会引发自喂扫描。
    */
+  function syncDeletedSessionRow(row, uuids) {
+    const hidden = uuids.size > 0 && uuids.has(deletedSessionUuid(sessionIdentityFromRow(row).session_id));
+    if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
+    else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
+  }
+
   function filterDeletedSessionRows() {
     const uuids = deletedSessionUuids();
     if (!uuids.size && !document.querySelector(`[${deletedSessionRowMarker}]`)) return;
-    for (const row of sessionRows()) {
-      const hidden = uuids.size > 0 && uuids.has(deletedSessionUuid(sessionRefFromRow(row).session_id));
-      if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
-      else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
-    }
+    for (const row of sessionRows()) syncDeletedSessionRow(row, uuids);
   }
 
   /**
@@ -520,11 +522,7 @@
       if (mutation.type === "attributes") collect(mutation.target);
       else mutation.addedNodes?.forEach?.(collect);
     }
-    for (const row of rows) {
-      const hidden = uuids.has(deletedSessionUuid(sessionRefFromRow(row).session_id));
-      if (hidden && row.getAttribute(deletedSessionRowMarker) !== "true") row.setAttribute(deletedSessionRowMarker, "true");
-      else if (!hidden && row.getAttribute(deletedSessionRowMarker) !== null) row.removeAttribute(deletedSessionRowMarker);
-    }
+    for (const row of rows) syncDeletedSessionRow(row, uuids);
   }
 
   /**

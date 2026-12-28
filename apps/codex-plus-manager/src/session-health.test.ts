@@ -43,11 +43,12 @@ function harness(options: {
   const button = { disabled: false };
   const documentState = {
     visibilityState: "visible",
-    querySelectorAll: (selector: string) => selector.includes("status") ? [status] : [button],
+    querySelectorAll: (selector: string) => selector === "[data-codex-invalid-session-hidden]"
+      ? rows.filter((entry) => entry.hidden()) : selector.includes("status") ? [status] : [button],
   };
   const requests: HealthPayload[] = [];
   const backend = options.backend ?? (async () => ({ status: "ok", scanned: 2, missingIds: [lost] }));
-  const api = new Function("localStorage", "document", "sessionRows", "sessionRefFromRow", "normalizedCodexThreadUuid", "uuidV7TimestampMs", "postJson", "loadAppServerRequestCandidates", `
+  const api = new Function("localStorage", "document", "sessionRows", "sessionIdentityFromRow", "normalizedCodexThreadUuid", "uuidV7TimestampMs", "postJson", "loadAppServerRequestCandidates", `
     let codexPlusBackendSettings = { enhancementsEnabled: true }, codexPlusBackendSettingsLoaded = true;
     ${source}
     return { check: checkAndHideInvalidSessions, reset: resetInvalidSessionVisibility,
@@ -66,6 +67,16 @@ function harness(options: {
   );
   return { api, rows, status, button, storage, requests, documentState };
 }
+
+test("未确认失效前刷新不会解析每行的会话信息", () => {
+  const entry = row();
+  const h = harness({ rows: [entry], saved: [lost] });
+  let reads = 0;
+  Object.defineProperty(entry, "ref", { get() { reads++; return { session_id: lost }; } });
+  h.api.refresh();
+  assert.equal(reads, 0);
+  assert.equal(entry.hidden(), false);
+});
 
 test("检查只隐藏本机明确失效的会话，按钮可以恢复显示", async () => {
   const h = harness({ rows: [row(), row(healthy), row(lost, "remote-ssh:server"), row(lost, null)] });

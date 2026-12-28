@@ -116,9 +116,12 @@ test("未登记、登记已耗尽及其他请求进行中的普通响应均不�
   assert.equal(f.parses(), 1);
 });
 
-test("全局filter对普通回调不遍历插件字段，也不触发无关getter", () => {
+test("普通数组过滤不读设置或插件字段，市场过滤仍遵守实时开关", () => {
   const f = fixture();
   f.context.installPluginBuildFlavorFilterPatch();
+  let reads = 0;
+  const settings = f.context.codexPlusSettings;
+  f.context.codexPlusSettings = () => { reads++; return settings(); };
   f.context.items = [
     { keep: true, get marketplaceName() { throw new Error("不应读取插件名"); }, get name() { throw new Error("不应读取目录名"); } },
     { keep: false, get marketplaceName() { throw new Error("不应读取插件名"); }, get name() { throw new Error("不应读取目录名"); } },
@@ -126,6 +129,15 @@ test("全局filter对普通回调不遍历插件字段，也不触发无关gette
   const result = vm.runInContext("Array.prototype.filter.call(items, item => item.keep)", f.context);
   assert.equal(result.length, 1);
   assert.equal(result[0], f.context.items[0]);
+  vm.runInContext("[null, 1].filter(Boolean); [1, null].filter(x => x !== null)", f.context);
+  assert.equal(reads, 0);
+  const market = `(() => {
+    const hidden = name => name === 'openai-bundled', active = 'other';
+    return [{marketplaceName: 'openai-bundled'}].filter(p => !hidden(p.marketplaceName) || p.marketplaceName === active).length;
+  })()`;
+  assert.equal(vm.runInContext(market, f.context), 1);
+  f.setEnabled(false);
+  assert.equal(vm.runInContext(market, f.context), 0);
 });
 
 test("普通转发请求在读取JSON正文前透传，原生插件适配器不解析大请求", () => {

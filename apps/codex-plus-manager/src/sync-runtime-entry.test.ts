@@ -10,16 +10,23 @@ test("提示词工具通过同一延迟扫描安装，侧栏独立更新不重�
   const parsed = ts.createSourceFile("scan.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const scan = parsed.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "scanDeferred");
   assert.ok(scan);
-  let installs = 0, extensionScans = 0;
-  const runtime = new Function("installCodexPlusPromptEnhance", "runScanStep", "runCodexPlusScanSteps", "sessionRows", "updateDeleteButtonOffsets", "archivedPageRows", "removeLegacyCodexServiceTierBadges", "refreshCodexModelWhitelistFromScan", "window", "tryAttachButton", "attachArchivedPageDeleteButton", "syncActionGroupLayouts", "syncLocalContinuationButton",
+  let installs = 0, extensionScans = 0, sidebarScans = 0, modelScans = 0;
+  const runtime = new Function("installCodexPlusPromptEnhance", "runScanStep", "runCodexPlusScanSteps",
+    "refreshExtensionSessionRows", "updateDeleteButtonOffsets", "removeLegacyCodexServiceTierBadges",
+    "refreshCodexModelWhitelistFromScan", "syncLocalContinuationButton",
     `${scan.getText(parsed)} return scanDeferred;`,
   )(
-    () => installs++, (step: () => void) => step(), () => extensionScans++, () => [], () => {}, () => [], () => {}, () => {}, {}, () => {}, () => {}, () => {}, () => {},
+    () => installs++, (step: () => void) => step(), () => extensionScans++,
+    () => sidebarScans++, () => {}, () => {}, () => modelScans++, () => {},
   );
   runtime({ sidebar: true });
   assert.equal(installs, 0);
-  runtime({ conversation: true });
+  assert.equal(modelScans, 0);
+  runtime({ conversation: true, models: true });
+  assert.equal(sidebarScans, 1);
   runtime({ shell: true });
+  assert.equal(sidebarScans, 2);
+  assert.equal(modelScans, 2);
   assert.equal(installs, 2);
   assert.equal(extensionScans, 3);
   const preparation = fragment("30-service-tier.js");

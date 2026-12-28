@@ -36,6 +36,29 @@ function rendererSource(...names: string[]) {
   return [...new Set(nodes)].sort((a, b) => a.pos - b.pos).map((node) => node.getText()).join("\n");
 }
 
+it("轻量扫描能走到心跳，同一故障反复出现时不会在窗口里无限累积", () => {
+  const state = { __codexSessionDeleteScanFailures: [] as string[] };
+  let heartbeats = 0;
+  const noop = () => {};
+  const { scan, record } = new Function("window", "steps", `with (steps) {
+    ${rendererSource("recordScanFailure", "runScanStep", "scanLightweight")}
+    return { scan: () => runScanStep(() => scanLightweight({ conversation: true })), record: recordScanFailure };
+  }`)(state, {
+    runCodexPlusScanSteps: noop, installStyle: noop, installCodexPlusNavigationEntries: noop,
+    installCodexPlusProjectFolderPicker: noop, refreshCodexPlusComposerActions: noop,
+    refreshCodexPlusMessageSlots: noop, refreshCodexPlusSidePanels: noop, refreshCodexPlusUiSlots: noop,
+    installCodexPlusPageNavigationCloseHandler: noop, scheduleBackendHeartbeat: () => heartbeats++,
+  });
+  scan();
+  assert.equal(heartbeats, 1);
+  assert.equal(state.__codexSessionDeleteScanFailures.length, 0);
+  const failures = state.__codexSessionDeleteScanFailures;
+  failures.push(...Array(774).fill("旧错误"));
+  for (let i = 0; i < 500; i++) record(failures, "重复故障");
+  assert.ok(failures.length <= 100);
+  assert.equal(failures.filter((message) => message === "重复故障").length, 1);
+});
+
 describe("session more menu lifecycle", () => {
   async function runtime() {
     const source = await readFile(
@@ -84,7 +107,7 @@ describe("session more menu lifecycle", () => {
     }
     const api = new Function("document", "window", "codexPlusSettings", "codexPlusBackendSettings",
       "moreMenuClass", "moreButtonClass", "buttonClass", "actionGroupClass", "exportButtonClass",
-      "codexDeleteVersion", "codexActionGroupVersion", "actionGroupFromRow", "sessionRefFromRow",
+      "codexDeleteVersion", "codexActionGroupVersion", "actionGroupFromRow", "sessionIdentityFromRow",
       "codexPlusRegistry", "codexPlusExtensionItems", "HTMLElement", "actionButtonClass",
       "appendCodexPlusExtensionRowActions", "syncActionGroupLayout", "setTimeout",
       `${source.split(/^  function tryAttachButton\(/m)[0]}
@@ -400,8 +423,8 @@ describe("session row action buttons", () => {
     const registry = { rowActions: new Map<string, { id: string; label: string; order: number; placement?: string; icon?: string; className?: string }>() };
     const api = new Function("document", "window", "HTMLElement", "codexPlusSettings", "codexPlusBackendSettings",
       "moreMenuClass", "moreButtonClass", "buttonClass", "actionGroupClass", "exportButtonClass", "actionButtonClass",
-      "codexDeleteVersion", "codexActionGroupVersion", "actionGroupFromRow", "sessionRefFromRow",
-      "codexPlusRegistry", "codexPlusExtensionItems", "appendCodexPlusExtensionRowActions", "syncActionGroupLayout",
+      "codexDeleteVersion", "codexActionGroupVersion", "actionGroupFromRow", "sessionIdentityFromRow",
+      "sessionRefFromRow", "codexPlusRegistry", "codexPlusExtensionItems", "appendCodexPlusExtensionRowActions", "syncActionGroupLayout",
       "runCodexPlusExtensionCallback", "releaseDeleteFocus", "actionTooltipClass",
       `${source.split(/^  function tryAttachButton\(/m)[0]}
        return { attachButton, trashIconSvg };`,
@@ -410,6 +433,7 @@ describe("session row action buttons", () => {
       () => settings, { enhancementsEnabled: true },
       "more-menu", "more-button", "delete-button", "actions", "export-button", "action-button", "8", "8",
       (row: FakeElement) => row.querySelector(".actions"), () => ({ session_id: "thread-1" }),
+      () => ({ session_id: "thread-1", title: "会话", host_id: "local" }),
       registry, (map: Map<string, { order: number }>) => [...map.values()].sort((a, b) => a.order - b.order),
       (menu: FakeElement) => registry.rowActions.forEach((item) => {
         if (item.placement === "inline") return;
@@ -4855,8 +4879,8 @@ describe("拓展运行时内核", () => {
 
   it("轻量扫描每轮补齐导航、消息、面板与插槽", () => {
     const calls: string[] = [];
-    const hooks = ["installCodexPlusNavigationEntries", "refreshCodexPlusRailNavigation", "installCodexPlusPageNavigationCloseHandler",
-      "scheduleBackendHeartbeat", "installDeleteButtonEventDelegation", "refreshCodexServiceTierControls",
+    const hooks = ["installCodexPlusNavigationEntries", "installCodexPlusPageNavigationCloseHandler",
+      "scheduleBackendHeartbeat", "installDeleteButtonEventDelegation",
       "installCodexPlusProjectFolderPicker", "refreshCodexPlusComposerActions", "refreshCodexPlusMessageSlots",
       "refreshCodexPlusSidePanels", "refreshCodexPlusUiSlots"];
     const scan = new Function(...hooks, `
@@ -4868,10 +4892,10 @@ describe("拓展运行时内核", () => {
     `)(...hooks.map((name) => () => calls.push(name)));
     const work = { sidebar: true, conversation: true, menus: true, shell: true, models: true };
     scan(work);
-    assert.deepEqual([...new Set(calls)].sort(), [...hooks].sort());
+    assert.deepEqual(calls.sort(), [...hooks].sort());
     calls.length = 0;
     scan(work);
-    assert.deepEqual([...new Set(calls)].sort(), [...hooks].sort());
+    assert.deepEqual(calls.sort(), [...hooks].sort());
   });
 
   it("异步内容挂载前隐藏空插槽，不使用浏览器无效的嵌套 :has", async () => {

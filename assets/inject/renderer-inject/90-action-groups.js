@@ -5,10 +5,12 @@
   }
 
   function removeActionGroups(row) {
-    document.querySelectorAll(`.${moreMenuClass}`).forEach((menu) => {
-      if (menu.__codexSessionMoreRow === row) disposeSessionMoreMenu(menu);
+    // 按钮组持有挂在 body 上的菜单。逐行重建时只释放本组菜单，脱离行的孤儿由观察器清理。
+    row.querySelectorAll(`.${actionGroupClass}`).forEach((group) => {
+      const menu = group.__codexSessionMoreMenu;
+      if (menu?.__codexSessionMoreGroup === group) disposeSessionMoreMenu(menu);
+      group.remove();
     });
-    row.querySelectorAll(`.${actionGroupClass}`).forEach((group) => group.remove());
   }
 
   function closeSessionMoreMenu(menu, { refocus = false } = {}) {
@@ -458,11 +460,10 @@
     };
   }
 
-  function attachButton(row, pendingLayouts) {
-    const ref = sessionRefFromRow(row);
+  function attachButton(row, pendingLayouts, actions = sessionRowActionItems()) {
+    const ref = sessionIdentityFromRow(row);
     const uncreated = !ref.session_id && isClientNewThreadId(row.getAttribute("data-app-action-sidebar-thread-id"));
-    const items = sessionRowActionItems().filter((item) => ref.session_id
-      || (uncreated && item.scriptKey === "builtin:session-delete"));
+    const items = ref.session_id ? actions : actions.filter((item) => uncreated && item.scriptKey === "builtin:session-delete");
     const inlineItems = items.filter((item) => item.placement === "inline");
     // 菜单指纹：项变了（拓展注册 / 注销）就整组重建；空串表示没有菜单项，不渲染「…」按钮。
     const moreMenuKey = items.filter((item) => item.placement !== "inline").map((item) => `ext:${item.id}`).join("|");
@@ -559,12 +560,11 @@
     else syncActionGroupLayout(row, group);
   }
 
-  function tryAttachButton(row, pendingLayouts) {
+  function tryAttachButton(row, pendingLayouts, actions) {
     try {
-      attachButton(row, pendingLayouts);
+      attachButton(row, pendingLayouts, actions);
     } catch (error) {
-      window.__codexSessionDeleteAttachButtonFailures = window.__codexSessionDeleteAttachButtonFailures || [];
-      window.__codexSessionDeleteAttachButtonFailures.push(String(error?.stack || error));
+      recordScanFailure(window.__codexSessionDeleteAttachButtonFailures ||= [], error);
     }
   }
 
