@@ -16,23 +16,33 @@ pub(super) async fn deliver_http_stream(
     log: &mut ProxyRequestLog,
 ) -> anyhow::Result<(Option<String>, Option<String>)> {
     let id = log.entry.id.clone();
+    let (reader, writer) = stream.split();
     let mut capture = super::DownstreamCaptureSink {
-        inner: stream,
+        inner: writer,
         live_request_id: &id,
     };
     let mut sink = ExtensionResponseSink::new(&mut capture, path, request).await;
     let mut terminal = None;
-    let result = forward_upstream_stream(
-        &mut sink,
-        upstream,
-        request,
-        session_headers,
-        session_headers.thread_id,
-        foreign_client,
-        &mut terminal,
-        log,
-    )
-    .await?;
+    // 上游静默时没有下行写入可感知停止。沿用网关排队阶段的断开判断，
+    // 直接丢弃转发任务，避免旧请求继续占用连接和限速名额。已交付的终态优先。
+    let result = tokio::select! {
+        biased;
+        result = forward_upstream_stream(
+            &mut sink,
+            upstream,
+            request,
+            session_headers,
+            session_headers.thread_id,
+            foreign_client,
+            &mut terminal,
+            log,
+        ) => result?,
+        _ = crate::gateway::pipeline::client_gone(Some(reader.as_ref())) => {
+            let reason = "客户端提前断开";
+            log.record_stream(Some(reason), None, None);
+            return Ok((Some(reason.to_string()), None));
+        }
+    };
     sink.finish().await?;
     sink.inner.inner.shutdown().await?;
     if result.0.is_none() {

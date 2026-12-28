@@ -6537,7 +6537,7 @@ impl SseSink for tokio::net::TcpStream {
 
 /// 仅在主动开启抓包时记录经过中间件后实际发送的响应。
 struct DownstreamCaptureSink<'a> {
-    inner: &'a mut tokio::net::TcpStream,
+    inner: tokio::net::tcp::WriteHalf<'a>,
     live_request_id: &'a str,
 }
 

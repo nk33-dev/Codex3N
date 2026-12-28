@@ -139,6 +139,52 @@ const ANSWER: &str = concat!(
 );
 
 #[tokio::test]
+async fn http_stream_releases_silent_upstream_when_client_stops() {
+    use std::time::Duration;
+    use tokio::net::{TcpListener, TcpStream};
+
+    // 上游先交付一段可见内容，随后保持连接但不再发送任何字节。
+    let (response, mut server) = open_sse(&format!("{}\n\n", ANSWER.lines().next().unwrap())).await;
+    let mut upstream = live_fixture(response, "http://127.0.0.1:1");
+    upstream.web_search_context = None;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut writer, _) = listener.accept().await.unwrap();
+    let mut log = ProxyRequestLog::begin_with("POST", "/responses", None, None, true);
+    log.record_upstream(&upstream);
+    let forward = async {
+        let result = deliver_http_stream(
+            &mut writer,
+            &mut upstream,
+            "/responses",
+            None,
+            ProxySessionHeaders::default(),
+            false,
+            &mut log,
+        )
+        .await;
+        drop(upstream);
+        result
+    };
+    let stop = async {
+        client.read_exact(&mut [0; 1]).await.unwrap();
+        drop(client);
+        // 不能只结束日志，实际的上游连接也必须释放。
+        assert_eq!(server.read(&mut [0; 1]).await.unwrap(), 0);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(forward, stop)
+    })
+    .await
+    .expect("客户端停止后不能继续等待上游空闲超时");
+    assert_eq!(result.unwrap().0.as_deref(), Some("客户端提前断开"));
+    assert!(!log.entry.success);
+    assert!(log.entry.final_response_id.is_none());
+}
+
+#[tokio::test]
 async fn http_stream_retains_usage_and_terminal_receipt_with_and_without_search() {
     crate::extension_gateway::with_codex_response_plan_for_tests(Some(vec![]), async {
         for search in [false, true] {
