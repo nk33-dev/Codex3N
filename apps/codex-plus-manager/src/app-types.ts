@@ -1115,7 +1115,7 @@ export type Actions = {
  * 鼠标停在卡片上时暂停倒计时；失败提示停留更久，并可一键复制详情。
  */
 export type NoticeAction = { label: string; run: () => void };
-export type NoticeState = { title: string; message: string; status?: Status; action?: NoticeAction };
+export type NoticeState = { title: string; message: string; status?: Status; action?: NoticeAction; secondaryAction?: NoticeAction };
 
 export type ClaudeBashTimeoutSettings = {
   enabled: boolean;

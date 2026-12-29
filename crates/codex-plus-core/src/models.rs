@@ -52,6 +52,9 @@ pub struct DeleteResult {
     pub message: String,
     pub undo_token: Option<String>,
     pub backup_path: Option<String>,
+    /// 仍在使用目标会话历史的本机分支 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_session_id: Option<String>,
 }
 
 pub fn local_delete_process_guard(
@@ -74,6 +77,7 @@ pub fn local_delete_process_guard(
         ),
         undo_token: None,
         backup_path: None,
+        blocking_session_id: None,
     })
 }
 
@@ -188,6 +192,7 @@ mod tests {
             message: "deleted locally only".to_string(),
             undo_token: Some("undo-123".to_string()),
             backup_path: None,
+            blocking_session_id: None,
         };
 
         let value = serde_json::to_value(&result).unwrap();

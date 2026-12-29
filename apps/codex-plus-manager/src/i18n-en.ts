@@ -2856,6 +2856,7 @@ export const EN_PLAIN: Record<string, string> = {
   "删除": "Delete",
   "删除会创建本地备份；如果 Codex App 正在使用该会话，建议先关闭对应会话窗口再操作。": "Deletion creates a local backup; if the Codex app is using this session, close the session window first.",
   "删除会话": "Delete session",
+  "定位分支": "Find branch",
   "删除供应商": "Delete provider",
   "删除模型": "Delete model",
   "刷新": "Refresh",

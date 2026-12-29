@@ -1745,6 +1745,7 @@ impl BridgeDataService for UnavailableDataService {
             message: "Delete service is not wired in core launcher hooks".to_string(),
             undo_token: None,
             backup_path: None,
+            blocking_session_id: None,
         })
     }
 
@@ -1755,6 +1756,7 @@ impl BridgeDataService for UnavailableDataService {
             message: "Undo service is not wired in core launcher hooks".to_string(),
             undo_token: Some(undo_token),
             backup_path: None,
+            blocking_session_id: None,
         })
     }
 

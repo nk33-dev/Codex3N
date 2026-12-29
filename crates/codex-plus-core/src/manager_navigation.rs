@@ -132,6 +132,12 @@ fn normalize_navigation(
         ("settings" | "pluginMarket" | "weixin" | "sessions", None)
         | ("enhance", None | Some("stepwise" | "dictation" | "promptEnhance"))
         | ("relay", None) => Ok(navigation),
+        ("sessions", Some(section)) if section.starts_with("thread:") => {
+            let id = uuid::Uuid::parse_str(&section["thread:".len()..])
+                .context("需要有效的本机会话 ID")?;
+            navigation.section = Some(format!("thread:{id}"));
+            Ok(navigation)
+        }
         // 只打开发布前检查界面，发布操作仍由用户在管理器里确认。
         ("userScripts", None) => Ok(navigation),
         ("userScripts", Some(section)) if section.starts_with("publish:") => {
@@ -157,6 +163,20 @@ mod tests {
             section: None,
         };
         assert_eq!(normalize_navigation(intent.clone()).unwrap(), intent);
+    }
+
+    #[test]
+    fn accepts_only_valid_thread_ids_for_branch_navigation() {
+        let intent = |section: &str| ManagerNavigationIntent {
+            page: "sessions".into(),
+            section: Some(section.into()),
+        };
+        let expected = intent("thread:01a28e0f-9239-7772-b7cf-ca16d9fc0f14");
+        assert_eq!(
+            normalize_navigation(intent("thread:01A28E0F-9239-7772-B7CF-CA16D9FC0F14")).unwrap(),
+            expected
+        );
+        assert!(normalize_navigation(intent("thread:../other")).is_err());
     }
 
     #[test]

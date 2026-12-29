@@ -95,6 +95,7 @@ pub fn delete_local_from_paths(
     let mut cleanup_errors = Vec::new();
     let mut backup_paths = Vec::new();
     let mut failures = Vec::new();
+    let mut blocking_session_id = None;
     let mut only_not_found = true;
     for db_path in db_paths {
         let adapter = match codex_home {
@@ -104,6 +105,9 @@ pub fn delete_local_from_paths(
             None => SQLiteStorageAdapter::new(db_path, backup_store.clone()),
         };
         let (candidate_result, disposition) = adapter.delete_local_classified(session);
+        if blocking_session_id.is_none() {
+            blocking_session_id = candidate_result.blocking_session_id.clone();
+        }
         only_not_found &= disposition == DeleteDisposition::NotFound;
         if let Some(token) = candidate_result.undo_token.as_ref() {
             let tokens =
@@ -127,13 +131,19 @@ pub fn delete_local_from_paths(
     }
     if !failures.is_empty() {
         result.status = DeleteStatus::Failed;
-        result.message = format!(
-            "已从 {deleted_count} 个本地存储删除；删除未完成：{}",
-            failures.join("；")
-        );
+        result.message =
+            if deleted_count == 0 && failures.len() == 1 && blocking_session_id.is_some() {
+                failures[0].clone()
+            } else {
+                format!(
+                    "已从 {deleted_count} 个本地存储删除；删除未完成：{}",
+                    failures.join("；")
+                )
+            };
     } else if deleted_count > 1 {
         result.message = format!("已从 {deleted_count} 个本地存储删除");
     }
+    result.blocking_session_id = blocking_session_id;
     result.undo_token = match backup_tokens.len() {
         0 => None,
         1 => backup_tokens.pop(),
@@ -579,6 +589,7 @@ impl SQLiteStorageAdapter {
                 },
                 undo_token: Some(token.to_string()),
                 backup_path: None,
+                blocking_session_id: None,
             })
         })();
         result.unwrap_or_else(|err| failed_with_undo("", err.to_string(), token, None))
@@ -928,15 +939,20 @@ impl SQLiteStorageAdapter {
             &file_sources,
             DeleteIntent::Manual,
         )? {
-            // 引用方只报 UUID 时用户无从下手（#3796）：能查到标题就带上，
-            // 并明确给出处理路径——先删引用方，再删本会话。
-            let who = dependent_display(db, &dependent);
-            return Ok(failed(
+            // 标题用来解释拒绝原因，跳转始终使用确认过的会话 ID。
+            let blocker_id = uuid::Uuid::parse_str(&dependent)
+                .ok()
+                .map(|id| id.to_string());
+            let who = blocker_id
+                .as_deref()
+                .and_then(|id| dependent_title(db, self.codex_home.as_deref(), id))
+                .unwrap_or(dependent);
+            let mut result = failed(
                 &thread_id,
-                format!(
-                    "forked history still references it (referenced by {who})；请先删除该会话，再删除本会话"
-                ),
-            ));
+                format!("分支会话「{who}」仍引用此会话的历史。请先删除该分支，再删除此会话。"),
+            );
+            result.blocking_session_id = blocker_id;
+            return Ok(result);
         }
         let (outputs, output_dirs) = self
             .codex_home
@@ -1017,6 +1033,7 @@ impl SQLiteStorageAdapter {
                 message,
                 undo_token: Some(token.clone()),
                 backup_path: Some(backup_path.to_string_lossy().to_string()),
+                blocking_session_id: None,
             });
         }
         let mut result = local_deleted(&thread_id, &token, &backup_path);
@@ -1280,6 +1297,7 @@ fn failed(session_id: &str, message: String) -> DeleteResult {
         message,
         undo_token: None,
         backup_path: None,
+        blocking_session_id: None,
     }
 }
 
@@ -1290,6 +1308,7 @@ fn local_deleted(session_id: &str, token: &str, backup_path: &Path) -> DeleteRes
         message: "已从本地存储删除".to_string(),
         undo_token: Some(token.to_string()),
         backup_path: Some(backup_path.to_string_lossy().to_string()),
+        blocking_session_id: None,
     }
 }
 
@@ -1649,6 +1668,7 @@ fn failed_with_undo(
         message,
         undo_token: Some(token.to_string()),
         backup_path: backup_path.map(|path| path.to_string_lossy().to_string()),
+        blocking_session_id: None,
     }
 }
 
@@ -2586,24 +2606,25 @@ fn find_history_base_dependent(
     Ok(None)
 }
 
-/// 把引用方标识展示成「标题 (id)」；查不到标题（引用方是孤儿 rollout 或不在当前库）
-/// 时原样返回 id（#3796）。
-fn dependent_display(db: &Connection, dependent: &str) -> String {
-    let Ok(uuid) = uuid::Uuid::parse_str(dependent.trim()) else {
-        return dependent.to_string();
-    };
-    let Ok(title) = db.query_row(
-        "SELECT title FROM threads WHERE id = ?1 LIMIT 1",
-        [dependent.trim()],
-        |row| row.get::<_, String>(0),
-    ) else {
-        return dependent.to_string();
-    };
-    let title = title.trim();
-    if title.is_empty() {
-        return dependent.to_string();
-    }
-    format!("「{title}」({uuid})")
+/// 和会话列表一样优先用侧栏标题；找不到标题不影响阻止删除或定位分支。
+fn dependent_title(db: &Connection, home: Option<&Path>, id: &str) -> Option<String> {
+    let sidebar_title = home.and_then(|home| {
+        codex_plus_core::session_names::ThreadNameCache::default()
+            .names(&home.join("session_index.jsonl"))
+            .get(id)
+            .cloned()
+    });
+    sidebar_title.or_else(|| {
+        let title: String = db
+            .query_row(
+                "SELECT title FROM threads WHERE id = ?1 LIMIT 1",
+                [id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let title = title.trim();
+        (!title.is_empty()).then(|| title.to_owned())
+    })
 }
 
 fn history_scan_meta(
@@ -3114,9 +3135,7 @@ mod history_base_delete_guard_tests {
         let result = adapter.delete_local(&SessionRef::new(logical, "conversation").unwrap());
         assert_eq!(result.status, DeleteStatus::Failed);
         assert!(
-            result
-                .message
-                .contains("forked history still references it"),
+            result.message.contains("仍引用此会话的历史"),
             "外部分支引用仍应拒绝删除：{}",
             result.message
         );
@@ -3156,30 +3175,38 @@ mod history_base_delete_guard_tests {
         .unwrap();
         db.execute(
             "INSERT INTO threads (id, rollout_path, title) VALUES (?1, ?2, ?3)",
-            [external, external_path.to_str().unwrap(), "外部分支会话"],
+            [external, external_path.to_str().unwrap(), ""],
         )
         .unwrap();
         drop(db);
-
-        let adapter = SQLiteStorageAdapter::new(
-            db_path.clone(),
-            BackupStore::new(temp.path().join("backups")),
+        let index = home.join("session_index.jsonl");
+        fs::write(
+            &index,
+            json!({"id": external, "thread_name": "外部分支会话"}).to_string(),
         )
-        .with_codex_home(home.clone());
-        let result = adapter.delete_local(&SessionRef::new(logical, "conversation").unwrap());
+        .unwrap();
+
+        let result = delete_local_from_paths(
+            [db_path.clone(), home.join("missing.sqlite")],
+            BackupStore::new(temp.path().join("backups")),
+            &SessionRef::new(logical, "conversation").unwrap(),
+            Some(&home),
+        );
         assert_eq!(result.status, DeleteStatus::Failed);
         assert!(
             result.message.contains("外部分支会话"),
             "引用方在本地库里时应带标题：{}",
             result.message
         );
+        assert_eq!(result.blocking_session_id.as_deref(), Some(external));
         assert!(
-            result.message.contains("请先删除该会话"),
+            result.message.contains("请先删除该分支"),
             "应给出处理路径：{}",
             result.message
         );
 
         // 引用方只剩孤儿 rollout（库里没行）：消息仍含 id，便于对照排查。
+        fs::remove_file(index).unwrap();
         let db = create_threads_db(&db_path);
         // 孤儿场景要求库里没有引用方行：清掉第一段插入的两行后只保留目标会话。
         db.execute("DELETE FROM threads", []).unwrap();
@@ -3311,20 +3338,12 @@ mod history_base_delete_guard_tests {
 
         let direct = adapter.delete_local(&SessionRef::new(parent_a, "parent_a").unwrap());
         assert_eq!(direct.status, DeleteStatus::Failed);
-        assert!(
-            direct
-                .message
-                .contains("forked history still references it")
-        );
+        assert!(direct.message.contains("仍引用此会话的历史"));
         assert!(parent_a_path.exists(), "直接被引用的 .jsonl 不应被删除");
 
         let indirect = adapter.delete_local(&SessionRef::new(parent_zst, "parent_zst").unwrap());
         assert_eq!(indirect.status, DeleteStatus::Failed);
-        assert!(
-            indirect
-                .message
-                .contains("forked history still references it")
-        );
+        assert!(indirect.message.contains("仍引用此会话的历史"));
         assert!(
             parent_zst_path.exists(),
             "经续接段间接引用的 .jsonl.zst 不应被删除"

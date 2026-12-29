@@ -1002,6 +1002,8 @@ pub struct DeletedLocalSession {
     pub title: String,
     pub deleted: bool,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -7815,6 +7817,7 @@ fn invalid_session_delete_failure(
                 message: message.clone(),
                 undo_token: None,
                 backup_path: None,
+                blocking_session_id: None,
             },
         },
     )
@@ -7977,6 +7980,7 @@ fn failed_delete_result(
             message: message.clone(),
             undo_token,
             backup_path: None,
+            blocking_session_id: None,
         },
     )
 }
@@ -8043,6 +8047,7 @@ fn delete_local_sessions_blocking(
             title,
             deleted: result.status == "ok",
             message: result.message,
+            blocking_session_id: result.payload.deletion.blocking_session_id,
         });
     }
     let succeeded = results.iter().filter(|item| item.deleted).count();
@@ -8163,6 +8168,7 @@ fn delete_local_session_under_guard(
                     message: "会话 ID 不能为空。".to_string(),
                     undo_token: None,
                     backup_path: None,
+                    blocking_session_id: None,
                 },
             },
         );
@@ -17597,6 +17603,7 @@ base_url = "https://example.invalid/v1"
                         message: "详细结果".into(),
                         undo_token: Some("backup".into()),
                         backup_path: None,
+                        blocking_session_id: None,
                     },
                 },
             };
@@ -17651,6 +17658,7 @@ base_url = "https://example.invalid/v1"
                             message: String::new(),
                             undo_token: None,
                             backup_path: None,
+                            blocking_session_id: None,
                         },
                     },
                 )

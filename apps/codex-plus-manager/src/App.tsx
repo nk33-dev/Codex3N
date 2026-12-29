@@ -287,7 +287,7 @@ type RelayResult = CommandResult<{
 type RelayPayload = Omit<RelayResult, "status" | "message">;
 
 type DeleteLocalSessionsResult = CommandResult<{
-  results: Array<{ sessionId: string; title: string; deleted: boolean; message: string }>;
+  results: Array<{ sessionId: string; title: string; deleted: boolean; message: string; blockingSessionId?: string }>;
   succeeded: number;
   failed: number;
   undoToken: string | null;
@@ -299,6 +299,7 @@ type SessionDeletion = {
   message: string;
   undo_token: string | null;
   backup_path: string | null;
+  blocking_session_id?: string;
 };
 type DeleteLocalSessionResult = CommandResult<{ deletion: SessionDeletion }>;
 type UndoDeleteLocalSessionResult = CommandResult<SessionDeletion>;
@@ -1233,11 +1234,17 @@ export function App() {
 
   /** 会话页的搜索词和归档筛选；导航、删除后的刷新沿用最近一次的条件。 */
   const [localSessionsLoading, setLocalSessionsLoading] = useState(false);
+  const [localSessionFocus, setLocalSessionFocus] = useState(0);
   const localSessionFilter = useRef<LocalSessionFilter>({ query: "", archived: false });
   const localSessionRequest = useRef(0);
   const updateLocalSessionFilter = (filter: LocalSessionFilter) => {
     if (!sameLocalSessionFilter(localSessionFilter.current, filter)) localSessionRequest.current += 1;
     localSessionFilter.current = filter;
+  };
+  const focusLocalSession = (id: string) => {
+    // 跳过原先的归档和来源筛选。重新进入列表，避免旧分组折叠或选中项挡住分支。
+    updateLocalSessionFilter({ query: id, archived: null });
+    setLocalSessionFocus(current => current + 1);
   };
   const refreshLocalSessions = async (silent = false, offset = 0, filter?: LocalSessionFilter): Promise<LocalSessionsResult | null> => {
     if (filter) updateLocalSessionFilter(filter);
@@ -1456,8 +1463,10 @@ export function App() {
     if (result) {
       const refreshed = await refreshLocalSessions(true, localSessions?.offset ?? 0);
       const refreshError = refreshed && !isSuccessStatus(refreshed.status) ? refreshed.message : "";
+      const undo = undoDeleteAction(result.deletion?.undo_token);
+      const branch = result.deletion?.blocking_session_id ? findBranchAction(result.deletion.blocking_session_id) : undefined;
       showNotice(t("会话删除"), refreshError ? `${result.message}\n${refreshError}` : result.message,
-        deleted && !refreshError ? "ok" : "failed", undoDeleteAction(result.deletion?.undo_token));
+        deleted && !refreshError ? "ok" : "failed", undo ?? branch, undo ? branch : undefined);
     }
     return deleted;
   };
@@ -1485,8 +1494,7 @@ export function App() {
     const refreshed = await refreshLocalSessions(true, localSessions?.offset ?? 0);
     if (result) {
       const refreshError = refreshed && !isSuccessStatus(refreshed.status) ? refreshed.message : "";
-      showNotice(t("批量删除会话"), refreshError ? `${result.message}\n${refreshError}` : result.message,
-        refreshError || result.failed ? "failed" : result.status, undoDeleteAction(result.undoToken));
+      showBatchDeleteNotice(t("批量删除会话"), result, refreshError);
     }
     return true;
   };
@@ -1549,7 +1557,24 @@ export function App() {
     const result = await run(() => call<DeleteLocalSessionsResult>("delete_local_sessions", {
       request: { sessions: sessions.map((session) => ({ sessionId: session.id, title: session.title, dbPath: session.dbPath })) },
     }));
-    if (result) showNotice(title, result.message, result.failed ? "failed" : result.status, undoDeleteAction(result.undoToken));
+    if (result) showBatchDeleteNotice(title, result);
+  };
+
+  const findBranchAction = (id: string): NoticeAction => ({
+    label: t("定位分支"),
+    run: () => {
+      focusLocalSession(id);
+      void refreshLocalSessions(true, 0);
+    },
+  });
+  const showBatchDeleteNotice = (title: string, result: DeleteLocalSessionsResult, refreshError = "") => {
+    // 同一批后面可能已经成功删掉这个分支，不给已删除的会话加入口。
+    const deleted = new Set(result.results.filter(item => item.deleted).map(item => item.sessionId));
+    const branchId = result.results.find(item => item.blockingSessionId && !deleted.has(item.blockingSessionId))?.blockingSessionId;
+    const branch = branchId ? findBranchAction(branchId) : undefined;
+    const undo = undoDeleteAction(result.undoToken);
+    showNotice(title, refreshError ? `${result.message}\n${refreshError}` : result.message,
+      refreshError || result.failed ? "failed" : result.status, undo ?? branch, undo ? branch : undefined);
   };
 
   const archiveLocalSessions = async (sessions: LocalSession[], archived = true) => {
@@ -1690,7 +1715,7 @@ export function App() {
   }, [autoTakeoverOn, route]);
 
   /** `fromSwitch`：switchTool 切完 Agent 后落页时传；那时闭包里的 activeTool 还是旧的，不能再按它判断归属。 */
-  const navigate = async (target: RouteTarget, { fromSwitch = false }: { fromSwitch?: boolean } = {}) => {
+  const navigate = async (target: RouteTarget, { fromSwitch = false, sessionsAgent }: { fromSwitch?: boolean; sessionsAgent?: SessionTab } = {}) => {
     // 旧 id 在这里换成现在的页面：关于 → 设置并滚到版本与更新；旧版代理设置 → 「连接与供应商」并展开「高级」。
     if (target === "about") setSettingsFocus("app-settings-update");
     if (target === "dreamSkin") setEnhancementTab("rescue");
@@ -1717,7 +1742,7 @@ export function App() {
       return;
     }
     setRoute(next);
-    await loadRouteData(next);
+    await loadRouteData(next, sessionsAgent);
   };
 
   /** 进页面时读它要的数据：互不依赖的一起发出，页面用不到的不读。 */
@@ -1726,7 +1751,10 @@ export function App() {
     const needsSettings: Route[] = ["relay", "multiLaunch", "sessions", "context", "weixin", "settings", "agentSettings", "enhance", "userScripts", "claudeExtensions", "pluginMarket", "gateway", "gatewaySettings"];
     if (needsSettings.includes(next) && (next !== "sessions" || sessionsAgent === "codex")) loads.push(refreshSettings(true));
     // 回到会话页时停在原来那一页。
-    const sessionsOffset = localSessionsRef.current?.offset ?? 0;
+    const previous = localSessionsRef.current;
+    const sessionsOffset = previous && sameLocalSessionFilter(localSessionFilter.current, {
+      query: previous.query ?? "", archived: previous.archived === undefined ? false : previous.archived, sourceGroupKey: previous.sourceGroupKey,
+    }) ? previous.offset : 0;
     switch (next) {
       case "gateway":
       case "gatewaySettings":
@@ -1792,9 +1820,10 @@ export function App() {
       if (destination.route === "sessions") {
         setSessionTab("codex");
         setRecoveryRefreshRequest(current => current + 1);
+        if (destination.sessionId) focusLocalSession(destination.sessionId);
       }
       // 和侧栏点进去走同一条路：会话页的列表等数据也会读。
-      await navigateRef.current(destination.route);
+      await navigateRef.current(destination.route, destination.route === "sessions" ? { sessionsAgent: "codex" } : undefined);
       return true;
     } catch (error) {
       logDiagnostic("manager.navigation_failed", { error: stringifyError(error) });
@@ -3019,8 +3048,8 @@ export function App() {
     }
   };
 
-  const showNotice = (title: string, message: string, status?: Status, action?: NoticeAction) => {
-    setNotice({ title, message: t(message), status, action });
+  const showNotice = (title: string, message: string, status?: Status, action?: NoticeAction, secondaryAction?: NoticeAction) => {
+    setNotice({ title, message: t(message), status, action, secondaryAction });
   };
 
   const exitManagerApp = async () => {
@@ -4395,6 +4424,7 @@ export function App() {
           ) : null}
           {route === "sessions" && sessionTab === "codex" ? (
             <ProjectSessionPage
+              key={localSessionFocus}
               sessions={localSessions}
               loading={localSessionsLoading}
               notify={actions.showMessage}

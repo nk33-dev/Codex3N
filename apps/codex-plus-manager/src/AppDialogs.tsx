@@ -99,11 +99,11 @@ export function NoticeDialog({
         <div className="toast-body">
           <h2>{notice.title}</h2>
           {notice.message ? <p>{notice.message}</p> : null}
-          {notice.action ? (
-            <button className="toast-action" onClick={() => { notice.action?.run(); onClose(); }} type="button">
-              {notice.action.label}
+          {[notice.action, notice.secondaryAction].map(action => action ? (
+            <button className="toast-action" key={action.label} onClick={() => { action.run(); onClose(); }} type="button">
+              {action.label}
             </button>
-          ) : null}
+          ) : null)}
           {tone === "error" && notice.message ? (
             <button className="toast-action" onClick={copyDetails} type="button">
               {copied ? <CheckCircle2 aria-hidden="true" /> : <Copy aria-hidden="true" />}

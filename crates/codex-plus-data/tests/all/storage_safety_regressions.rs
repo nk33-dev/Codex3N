@@ -161,11 +161,11 @@ fn safety_fork_reference_refuses_delete_without_touching_rows_or_rollouts() {
     assert!(
         result
             .message
-            .contains("forked history still references it"),
+            .contains("分支会话「fork」仍引用此会话的历史"),
         "{}",
         result.message
     );
-    assert!(result.message.contains(fork_id));
+    assert_eq!(result.blocking_session_id.as_deref(), Some(fork_id));
     assert!(result.undo_token.is_none());
     assert_eq!(count(&db), 2);
     assert_eq!(fs::read_to_string(&base).unwrap(), base_contents);

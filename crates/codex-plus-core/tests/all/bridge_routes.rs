@@ -2844,6 +2844,7 @@ impl BridgeDataService for FakeData {
             message: format!("deleted {}", session.title),
             undo_token: Some(format!("undo-{}", session.session_id)),
             backup_path: None,
+            blocking_session_id: None,
         })
     }
 
@@ -2854,6 +2855,7 @@ impl BridgeDataService for FakeData {
             message: "undone".to_string(),
             undo_token: Some(undo_token),
             backup_path: None,
+            blocking_session_id: None,
         })
     }
 

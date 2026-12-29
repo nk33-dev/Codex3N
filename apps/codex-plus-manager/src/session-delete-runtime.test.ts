@@ -110,6 +110,8 @@ function deleteFixture() {
   const buttons = [native, outside, extension];
   const request = deferred<any>();
   const confirmations: string[] = [], requests: any[] = [], diagnostics: any[] = [], toasts: string[] = [], timers: number[] = [], refreshes: any[] = [];
+  const managerNavigation: unknown[] = [];
+  let toastAction: (() => Promise<void>) | undefined;
   let reloads = 0;
   const settings: Record<string, unknown> = {};
   const location: any = { href: "", pathname: "", search: "", hash: "", reload: () => { reloads += 1; } };
@@ -138,19 +140,42 @@ function deleteFixture() {
     isExtensionUiNode: (element: Element) => !!element.getAttribute("data-codex-plus-ext"),
     codexPlusSettings: () => settings,
     confirmDelete: (title: string) => { confirmations.push(title); return Promise.resolve(true); },
-    postJson: (_path: string, ref: any) => { requests.push(ref); return request.promise; },
+    postJson: (path: string, ref: any) => {
+      if (path === "/manager/open") {
+        managerNavigation.push(ref);
+        return Promise.resolve({ status: "ok" });
+      }
+      requests.push(ref);
+      return request.promise;
+    },
     deleteRemoteSession: (ref: any) => { requests.push(ref); return request.promise; },
     discoverNativeHostClient: async () => null,
-    showToast: (text: string) => { toasts.push(text); },
+    codexPlusL: (zh: string) => zh,
+    showToast: (text: string, options?: { onAction?: () => Promise<void> }) => {
+      toasts.push(text);
+      toastAction = options?.onAction;
+    },
     sendCodexPlusDiagnostic: (event: string, details: any) => { diagnostics.push({ event, details }); },
     setTimeout: (_fn: Function, delay: number) => { timers.push(delay); return 1; },
     rpc: { sendRequest: (method: string, params: any) => { refreshes.push({ method, params }); return Promise.resolve({}); } },
   });
   vm.runInContext(`${refHelpers}\n${singleFunction(refs, "locationThreadId")}\n${singleFunction(refs, "currentSessionRef")}\n${deletion.slice(deletion.indexOf("  function rowHref(row)"), deletion.indexOf("  async function exportMarkdown(ref)"))}\n${singleFunction(deletion, "uncreatedSessionActionFromRow")}\n${singleFunction(deletion, "deleteUncreatedSession")}\n${singleFunction(deletion, "installDeleteButtonEventDelegation")}\n${singleFunction(deletion, "refreshRecentConversationsForHost")}\nfunction signal(e,t){return rpc.sendRequest(e,t)}; loadOptionalCodexAppModule=async()=>({signal});`, context);
   const begin = async (element = rows[0]) => { context.openDeleteConfirmForRow(element, button, context.sessionRefFromRow(element), { preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} }); await flush(); };
-  const finish = async (result = { status: "local_deleted", session_id: requests[0]?.session_id, message: "deleted" }) => { request.resolve(result); await flush(); };
-  return { context, settings, rows, native, buttons, button, listeners, requests, confirmations, diagnostics, timers, toasts, refreshes, styles, begin, finish, activate, setLocation, reloads: () => reloads };
+  const finish = async (result: object = { status: "local_deleted", session_id: requests[0]?.session_id, message: "deleted" }) => { request.resolve(result); await flush(); };
+  return { context, settings, rows, native, buttons, button, listeners, requests, confirmations, diagnostics, timers, toasts, refreshes, styles, begin, finish, activate, setLocation, reloads: () => reloads, managerNavigation, get toastAction() { return toastAction; } };
 }
+
+test("a blocked local deletion opens the branch in session manager only on click", async () => {
+  const f = deleteFixture();
+  await f.begin();
+  await f.finish({ status: "failed", session_id: uuid, message: "分支仍在引用历史", blocking_session_id: otherUuid });
+  assert.equal(f.managerNavigation.length, 0);
+  assert.equal(f.rows[0].getAttribute("data-codex-plus-deleted-session-row"), null);
+  assert.ok(f.toastAction);
+  await f.toastAction();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.managerNavigation)), [{ page: "sessions", section: `thread:${otherUuid}` }]);
+  assert.equal(f.requests.length, 1, "定位不会替用户再发删除请求");
+});
 
 function uncreatedFixture(prefix = "local:") {
   const f = deleteFixture();

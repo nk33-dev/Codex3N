@@ -8,7 +8,7 @@ const start = source.indexOf("  const deleteLocalSessions = async");
 const end = source.indexOf("  const refreshLiveContextEntries", start);
 const js = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness(result: {status: string; message: string; succeeded: number; failed: number; undoToken?: string} | null, confirmed = true) {
+function harness(result: {status: string; message: string; succeeded: number; failed: number; undoToken?: string; results: { sessionId: string; deleted: boolean }[]} | null, confirmed = true) {
   const notices: Array<{ message: string; status: string; undo?: string }> = [];
   const requests: unknown[] = [];
   let refreshes = 0;
@@ -27,7 +27,8 @@ function harness(result: {status: string; message: string; succeeded: number; fa
 }
 
 test("批删按外层状态统计，去重且只刷新一次", async () => {
-  const app = harness({ status: "ok", message: "已删除 2 个会话。", succeeded: 2, failed: 0 });
+  const app = harness({ status: "ok", message: "已删除 2 个会话。", succeeded: 2, failed: 0,
+    results: [{ sessionId: "one", deleted: true }, { sessionId: "two", deleted: true }] });
   await app.run([{ id: "one" }, { id: "one" }, { id: "two" }]);
   assert.deepEqual(app.requests, [{ request: { sessions: [
     { sessionId: "one", title: undefined, dbPath: undefined },
@@ -38,7 +39,8 @@ test("批删按外层状态统计，去重且只刷新一次", async () => {
 });
 
 test("部分失败保留原因，不把 partial 认作全部成功", async () => {
-  const app = harness({ status: "ok", message: "已删除 1 个，失败 1 个：文件被占用", succeeded: 1, failed: 1, undoToken: "backup" });
+  const app = harness({ status: "ok", message: "已删除 1 个，失败 1 个：文件被占用", succeeded: 1, failed: 1, undoToken: "backup",
+    results: [{ sessionId: "one", deleted: true }, { sessionId: "two", deleted: false }] });
   await app.run([{ id: "one" }, { id: "two" }]);
   assert.match(app.notices[0].message, /已删除 1 个，失败 1 个/);
   assert.match(app.notices[0].message, /文件被占用/);

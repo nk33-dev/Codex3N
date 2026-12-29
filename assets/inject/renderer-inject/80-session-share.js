@@ -718,6 +718,18 @@
           undoToken: result.undo_token,
           onUndone: () => unhideDeletedSessionRows(hiddenRowIds),
         });
+      } else if (ref.host_id === "local" && result.session_id === ref.session_id && normalizedCodexThreadUuid(result.blocking_session_id)) {
+        const branchId = normalizedCodexThreadUuid(result.blocking_session_id);
+        showToast(result.message, {
+          type: "warn",
+          durationMs: 20000,
+          actionLabel: codexPlusL("定位分支", "Find branch"),
+          // 管理器按 ID 搜索全部会话；分支即使已归档或不在侧栏，也可以定位。
+          onAction: async () => {
+            const opened = await postJson("/manager/open", { page: "sessions", section: `thread:${branchId}` });
+            if (opened.status !== "ok") throw new Error(opened.message || codexPlusL("无法打开会话管理", "Could not open session manager"));
+          },
+        });
       } else {
         showToast(result.message || "删除失败", null);
       }

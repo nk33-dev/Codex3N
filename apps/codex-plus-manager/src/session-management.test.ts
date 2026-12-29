@@ -399,13 +399,15 @@ function deferred<T>() {
 function manualDeleteFixture(result: object, confirmation: boolean | Promise<boolean> = true, refreshFails = false) {
   const app = parseTsx("App.tsx");
   const component = app.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "App")!;
-  const handlers = ["requestDeleteLocalSession", "undoDeleteLocalSessions", "undoDeleteAction", "deleteLocalSession", "deleteLocalSessions"];
+  const handlers = ["requestDeleteLocalSession", "undoDeleteLocalSessions", "undoDeleteAction", "deleteLocalSession", "deleteLocalSessions", "findBranchAction", "showBatchDeleteNotice"];
   const statements = component.body!.statements.filter((node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((decl) => handlers.includes(decl.name.getText(app))));
   const helpers = [app, parseTsx("AgentSessions.tsx")].flatMap((file) => file.statements.filter(
     (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && ["sessionDeleteSucceeded", "truncateSessionDeletePreview"].includes(node.name?.text ?? ""),
   ).map((node) => node.getText(file).replace(/^export /, "")));
   const calls: { command: string; args: unknown }[] = [];
-  const notices: { title: string; message: string; status: string; action?: { label: string; run: () => void } }[] = [];
+  type Action = { label: string; run: () => void };
+  const notices: { title: string; message: string; status: string; action?: Action; secondaryAction?: Action }[] = [];
+  const focused: string[] = [];
   const confirmations: { message: string; danger: boolean }[] = [];
   const context = vm.createContext({
     appConfirm: async (message: string, { danger }: { danger: boolean }) => {
@@ -415,6 +417,7 @@ function manualDeleteFixture(result: object, confirmation: boolean | Promise<boo
     t: (value: string) => value,
     tf: (value: string, args: unknown[]) => value.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
     localSessions: null,
+    focusLocalSession: (id: string) => focused.push(id),
     isSuccessStatus: (status: string) => status === "ok",
     refreshLocalSessions: async () => {
       if (!refreshFails) return;
@@ -427,10 +430,10 @@ function manualDeleteFixture(result: object, confirmation: boolean | Promise<boo
       calls.push({ command, args: clone(args) });
       if (command === "undo_delete_local_sessions") return { status: "undone", message: "restored" };
       if (command === "delete_local_session") return { ...result, deletion: result };
-      return result;
+      return { results: [], ...result };
     },
-    showNotice: (title: string, message: string, status: string, action?: (typeof notices)[number]["action"]) => {
-      notices.push({ title, message, status, action });
+    showNotice: (title: string, message: string, status: string, action?: Action, secondaryAction?: Action) => {
+      notices.push({ title, message, status, action, secondaryAction });
     },
   });
   const api = vm.runInContext(transpile([
@@ -439,8 +442,22 @@ function manualDeleteFixture(result: object, confirmation: boolean | Promise<boo
     deleteLocalSession: (row: ManagedSession) => Promise<boolean>;
     deleteLocalSessions: (rows: ManagedSession[]) => Promise<boolean>;
   };
-  return { ...api, calls, notices, confirmations };
+  return { ...api, calls, notices, confirmations, focused };
 }
+
+test("batch deletion offers branch navigation alongside undo for sessions already deleted", async () => {
+  const deletion = manualDeleteFixture({
+    status: "ok", failed: 1, message: "部分删除", undoToken: "group",
+    results: [{ sessionId: firstSourceRow.id, deleted: false, blockingSessionId: "branch-id" }],
+  });
+  await deletion.deleteLocalSessions([firstSourceRow]);
+  const notice = deletion.notices.at(-1)!;
+  assert.equal(notice.action?.label, "撤销");
+  assert.equal(notice.secondaryAction?.label, "定位分支");
+  notice.secondaryAction!.run();
+  assert.deepEqual(deletion.focused, ["branch-id"]);
+  assert.equal(deletion.calls.length, 1, "定位后仍需用户发起下一次删除");
+});
 
 for (const mode of ["single", "batch"] as const) {
   test(`manual ${mode} keeps a working undo after refresh fails`, async () => {
