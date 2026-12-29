@@ -724,7 +724,7 @@ pub(crate) fn new_private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
-fn check_managed_backup_path(root: &Path, path: &Path) -> anyhow::Result<()> {
+pub(crate) fn check_managed_backup_path(root: &Path, path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         path.starts_with(root)
             && !path

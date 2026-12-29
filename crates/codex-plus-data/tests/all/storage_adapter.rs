@@ -478,6 +478,88 @@ fn delete_codex_thread_schema_removes_related_rows_file_and_undo_restores_everyt
 }
 
 #[test]
+fn codex_delete_and_undo_include_only_owned_generated_files() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let id = "01a2bd44-eea6-7481-88ca-7bbd7e1e172f";
+    let other = "01a2bd44-eea6-7481-88ca-7bbd7e1e172e";
+    let db_path = home.join("state_5.sqlite");
+    let rollout = home.join("rollout.jsonl");
+    fs::write(&rollout, "{}\n").unwrap();
+    create_codex_thread_db(&db_path, &rollout);
+    Connection::open(&db_path)
+        .unwrap()
+        .execute("UPDATE threads SET id = ?1", [id])
+        .unwrap();
+    let owned = [
+        home.join(format!(
+            "visualizations/2026/12/28/{id}/chart/out/index.html"
+        )),
+        home.join(format!("visualizations/2026/12/29/{id}/result.svg")),
+        home.join(format!("generated_images/{id}/image.png")),
+    ];
+    let untouched = [
+        home.join(format!("visualizations/2026/12/28/{other}/result.svg")),
+        home.join(format!("attachments/{id}/uploaded.txt")),
+        home.join(format!("out/{id}/output.txt")),
+        home.join("project/out/output.txt"),
+    ];
+    for path in owned.iter().chain(&untouched) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture").unwrap();
+    }
+    let store = BackupStore::new(home.join("backups"));
+    let adapter = SQLiteStorageAdapter::new(&db_path, store.clone()).with_codex_home(home);
+    let deletion = adapter.delete_local(&session(id, "Codex Thread"));
+    assert_eq!(
+        deletion.status,
+        DeleteStatus::LocalDeleted,
+        "{}",
+        deletion.message
+    );
+    assert!(owned.iter().all(|path| !path.exists()));
+    assert!(untouched.iter().all(|path| path.is_file()));
+    assert!(
+        !home
+            .join(format!("visualizations/2026/12/28/{id}"))
+            .exists()
+    );
+
+    let token = deletion.undo_token.unwrap();
+    let manifest = store.path_for(&token);
+    let original = fs::read(&manifest).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let file = changed["tables"]["__files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|file| file["path"].as_str().map(Path::new) == Some(owned[0].as_path()))
+        .unwrap();
+    file["path"] = json!(home.join(format!("visualizations/2026/12/28/{other}/new.svg")));
+    fs::write(&manifest, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let failed = adapter.undo(&token);
+    assert!(
+        failed.message.contains("unexpected backup file path"),
+        "{}",
+        failed.message
+    );
+    assert!(owned.iter().all(|path| !path.exists()));
+    assert!(!rollout.exists());
+
+    fs::write(&manifest, original).unwrap();
+    let restored = adapter.undo(&token);
+    assert_eq!(
+        restored.status,
+        DeleteStatus::Undone,
+        "{}",
+        restored.message
+    );
+    for path in owned.iter().chain(&untouched) {
+        assert_eq!(fs::read_to_string(path).unwrap(), "fixture");
+    }
+}
+
+#[test]
 fn delete_codex_thread_removes_session_index_entry_and_undo_restores_it() {
     let tmp = tempdir().unwrap();
     let db_path = tmp.path().join("state_5.sqlite");

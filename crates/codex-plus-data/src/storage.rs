@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+mod session_outputs;
 mod session_paging;
 mod usage_tail;
 use usage_tail::read_rollout_usage_tail;
@@ -912,7 +913,7 @@ impl SQLiteStorageAdapter {
                 "Thread not found in local storage".to_string(),
             ));
         }
-        let (file_sources, unreadable_rollouts) =
+        let (mut file_sources, unreadable_rollouts) =
             rollout_file_sources(tables.get("threads").and_then(Value::as_array));
         if !unreadable_rollouts.is_empty() {
             anyhow::bail!(
@@ -937,6 +938,15 @@ impl SQLiteStorageAdapter {
                 ),
             ));
         }
+        let (outputs, output_dirs) = self
+            .codex_home
+            .as_deref()
+            .map(|home| session_outputs::sources(home, &thread_id))
+            .transpose()?
+            .unwrap_or_default();
+        let output_paths: HashSet<_> = outputs.iter().map(|file| file.path.clone()).collect();
+        file_sources.retain(|file| !output_paths.contains(&file.path));
+        file_sources.extend(outputs);
         self.add_thread_sidebar_backups(&mut tables, &thread_id)?;
         let (token, file_backups) = self.backup_store.write_backup_with_files(
             &thread_id,
@@ -947,6 +957,7 @@ impl SQLiteStorageAdapter {
         let backup_path = self.backup_store.path_for(&token);
         let delete_result = (|| -> anyhow::Result<()> {
             for file in &file_backups {
+                check_output_path(self.codex_home.as_deref(), &output_paths, file)?;
                 self.backup_store.source_file_unchanged(file)?;
             }
             let tx = db.transaction()?;
@@ -970,7 +981,10 @@ impl SQLiteStorageAdapter {
             .collect::<Vec<_>>();
         for file in file_backups {
             if let Some(path) = file.get("path").and_then(Value::as_str) {
-                if let Err(error) = self.backup_store.source_file_unchanged(&file) {
+                if let Err(error) =
+                    check_output_path(self.codex_home.as_deref(), &output_paths, &file)
+                        .and_then(|()| self.backup_store.source_file_unchanged(&file))
+                {
                     file_errors.push(error.to_string());
                     continue;
                 }
@@ -980,6 +994,9 @@ impl SQLiteStorageAdapter {
                     }
                 }
             }
+        }
+        if let Some(home) = self.codex_home.as_deref() {
+            file_errors.extend(session_outputs::prune_empty(home, output_dirs));
         }
         let session_index_note = self.codex_home.as_deref().and_then(|home| {
             crate::provider_sync::remove_session_index_entry(home, &thread_id)
@@ -1686,12 +1703,7 @@ fn restore_backups(
         } else {
             detect_restore_conflicts(&db, tables)?;
         }
-        detect_file_restore_conflicts(
-            tables,
-            backup["tables"].as_object().unwrap(),
-            backup_store,
-            backup["token"].as_str().unwrap_or(""),
-        )?;
+        detect_file_restore_conflicts(tables, backup, codex_home, backup_store)?;
         preflight_restore_rows(&db, tables)?;
         if let Some(sidebar) = tables.get("__sidebar") {
             let home = codex_home
@@ -1725,6 +1737,11 @@ fn restore_backups(
         tx.commit()?;
         if let Some(files) = tables.get("__files").and_then(Value::as_array) {
             for file in files {
+                if let Some(home) = codex_home
+                    && let Some(path) = backed_up_output_path(backup, home, file)
+                {
+                    crate::backup::check_managed_backup_path(home, path)?;
+                }
                 backup_store.restore_file(backup["token"].as_str().unwrap_or(""), file)?;
             }
         }
@@ -2167,24 +2184,56 @@ fn restore_conflict_key_columns<'a>(table: &str, row: &'a Map<String, Value>) ->
 
 fn detect_file_restore_conflicts(
     tables: &Map<String, Value>,
-    original: &Map<String, Value>,
+    backup: &Value,
+    codex_home: Option<&Path>,
     backup_store: &BackupStore,
-    token: &str,
 ) -> anyhow::Result<()> {
     let Some(files) = tables.get("__files").and_then(Value::as_array) else {
         return Ok(());
     };
-    let allowed_paths = allowed_backup_file_paths(original);
+    let allowed_paths = allowed_backup_file_paths(backup["tables"].as_object().unwrap());
     for file in files {
         if let Some(path) = file.get("path").and_then(Value::as_str) {
-            if !allowed_paths.contains(path) {
+            if let Some(home) = codex_home
+                && let Some(owned) = backed_up_output_path(backup, home, file)
+            {
+                crate::backup::check_managed_backup_path(home, owned)?;
+            } else if !allowed_paths.contains(path) {
                 anyhow::bail!("unexpected backup file path: {path}");
             }
             if Path::new(path).exists() {
                 anyhow::bail!("restore conflict: file already exists: {path}");
             }
-            backup_store.validate_file_backup(token, file)?;
+            backup_store.validate_file_backup(backup["token"].as_str().unwrap_or(""), file)?;
         }
+    }
+    Ok(())
+}
+
+fn backed_up_output_path<'a>(backup: &Value, home: &Path, file: &'a Value) -> Option<&'a Path> {
+    let id = backup["session_id"].as_str()?;
+    if !backup["tables"]["threads"]
+        .as_array()?
+        .iter()
+        .any(|row| row["id"].as_str() == Some(id))
+    {
+        return None;
+    }
+    let path = Path::new(file["path"].as_str()?);
+    session_outputs::owned_root(home, id, path)?;
+    Some(path)
+}
+
+fn check_output_path(
+    home: Option<&Path>,
+    paths: &HashSet<PathBuf>,
+    file: &Value,
+) -> anyhow::Result<()> {
+    if let Some(home) = home
+        && let Some(path) = file["path"].as_str().map(Path::new)
+        && paths.contains(path)
+    {
+        crate::backup::check_managed_backup_path(home, path)?;
     }
     Ok(())
 }
