@@ -708,7 +708,7 @@ pub(crate) fn stream_cut_off(outcome: &str) -> bool {
     outcome == "上游缺少完成事件"
         || outcome.contains("完成事件前结束")
         || outcome.contains("message_stop 之前结束")
-        || outcome.starts_with("上游响应流空闲超时")
+        || outcome.starts_with(crate::launcher::UPSTREAM_STREAM_IDLE_TIMEOUT_PREFIX)
         || lower.contains("error decoding response body")
         || lower.contains("error reading a body")
         || lower.contains("body error")

@@ -6631,6 +6631,15 @@ where
 pub(crate) const STREAM_CUT_MESSAGE: &str =
     "上游在完成事件前结束了响应流（stream ended before completion event）";
 
+pub(crate) const UPSTREAM_STREAM_IDLE_TIMEOUT_PREFIX: &str = "上游响应流空闲超时";
+
+pub(crate) fn upstream_stream_idle_timeout_message(idle: std::time::Duration) -> String {
+    format!(
+        "{UPSTREAM_STREAM_IDLE_TIMEOUT_PREFIX}（{} 秒没有任何数据），放弃这次转发",
+        idle.as_secs()
+    )
+}
+
 pub(crate) async fn next_upstream_chunk_cancellable<T, S>(
     chunks: &mut S,
     idle: std::time::Duration,
@@ -6680,7 +6689,7 @@ impl<'a> UpstreamWait<'a> {
             }
             result = future => Ok(result),
             _ = tokio::time::sleep(self.idle) => {
-                anyhow::bail!("上游响应流空闲超时（{} 秒没有任何数据），放弃这次转发", self.idle.as_secs())
+                anyhow::bail!("{}", upstream_stream_idle_timeout_message(self.idle))
             }
         }
     }
@@ -6858,7 +6867,13 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
                 }
                 Err(reason) => {
                     // 断流（含空闲超时）时仍在暂存的消息原样补写，不丢事件。
-                    let pending = transformer.flush_pending();
+                    let pending = if !foreign_client
+                        && reason.starts_with(UPSTREAM_STREAM_IDLE_TIMEOUT_PREFIX)
+                    {
+                        transformer.finish_idle_timeout(&reason)
+                    } else {
+                        transformer.flush_pending()
+                    };
                     let detail = transformer.take_failure_detail();
                     request_log.record_stream(Some(&reason), None, detail.clone());
                     if !pending.is_empty() {

@@ -22172,6 +22172,27 @@ impl ResponsesSseTransformer {
         out
     }
 
+    pub(crate) fn finish_idle_timeout(&mut self, reason: &str) -> Vec<u8> {
+        let mut out = self.flush_pending();
+        // 已转发终态不再补错。超大帧可能已写出半段，不能把新的事件拼在残帧后。
+        if !self.completed && !self.failed && self.passthrough_event.is_none() {
+            // Codex 把普通流错误视为可重连，并会重发整段请求；空闲时长已耗尽，
+            // 交付未完成终态和真实原因，让用户决定是否继续。
+            let payload = json!({
+                "type": "response.incomplete",
+                "response": {
+                    "status": "incomplete",
+                    "incomplete_details": { "reason": reason }
+                }
+            });
+            out.extend_from_slice(
+                format!("event: response.incomplete\ndata: {payload}\n\n").as_bytes(),
+            );
+            self.fail(reason.to_string());
+        }
+        out
+    }
+
     /// Push upstream bytes; returns bytes ready to write to the client.
     pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> Vec<u8> {
         // 失败是终态：不再累积、分帧或转发后续字节，否则被截断事件的后半段
@@ -23121,6 +23142,36 @@ data: {"type":"response.output_item.done","item":{"type":"function_call","name":
         let result = t.push_bytes(event);
         let s = String::from_utf8_lossy(&result);
         assert!(s.contains("*** Begin Patch"), "got: {}", s);
+    }
+
+    #[test]
+    fn upstream_idle_timeout_flushes_pending_output_and_sends_one_terminal_error() {
+        let mut transformer = ResponsesSseTransformer::for_request(None);
+        let completed =
+            b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_done\"}}\n\n";
+        let reason =
+            crate::launcher::upstream_stream_idle_timeout_message(Duration::from_secs(300));
+        // 模型先回了正文，随后静默在尚未结束的 JSON 帧中。
+        let first = transformer.push_bytes("data: {\"type\":\"response.output_text.delta\",\"delta\":\"收到\"}\n\ndata: {\"partial\":".as_bytes());
+        let failure = transformer.finish_idle_timeout(&reason);
+        let expected = String::from_utf8([first, failure].concat()).unwrap();
+        assert!(expected.contains("\"delta\":\"收到\""));
+        assert!(!expected.contains("partial"));
+        assert_eq!(expected.matches("event: response.incomplete").count(), 1);
+        let error = expected
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap();
+        let error: Value = serde_json::from_str(error).unwrap();
+        assert_eq!(error["response"]["incomplete_details"]["reason"], reason);
+        assert!(transformer.finish_idle_timeout(&reason).is_empty());
+        assert!(transformer.final_response_usage().is_none());
+
+        let mut ended = ResponsesSseTransformer::for_request(None);
+        ended.push_bytes(completed);
+        assert!(ended.has_completed());
+        assert!(ended.finish_idle_timeout(&reason).is_empty());
     }
 
     #[test]
